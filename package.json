@@ -17,5 +17,8 @@
   },
   "keywords": ["slack", "bot", "rotation", "scheduling"],
   "author": "Your Name",
-  "license": "MIT"
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.14.0"
+  }
 }

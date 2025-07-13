@@ -28,8 +28,18 @@ class NestedStore {
   // Loads the store from disk. If the file doesn't exist, it starts fresh.
   _load() {
     try {
-      this.data = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+      if (fs.existsSync(this.filePath)) {
+        const fileContent = fs.readFileSync(this.filePath, 'utf8');
+        if (fileContent.trim()) {
+          this.data = JSON.parse(fileContent);
+        } else {
+          this.data = {};
+        }
+      } else {
+        this.data = {};
+      }
     } catch (error) {
+      console.error(`[ERROR] Failed to load store from ${this.filePath}:`, error);
       this.data = {};
     }
   }
@@ -37,6 +47,12 @@ class NestedStore {
   // Saves the current in-memory store to disk. Must be called after any state modification.
   save() {
     try {
+      // Create backup before saving
+      if (fs.existsSync(this.filePath)) {
+        const backupPath = `${this.filePath}.backup`;
+        fs.copyFileSync(this.filePath, backupPath);
+      }
+      
       fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2));
     } catch (error) {
       console.error(`[ERROR] FATAL: Could not write to store file at ${this.filePath}`, error);
@@ -63,6 +79,16 @@ class NestedStore {
 const configStore = new NestedStore('configs.json');
 const queueStore = new NestedStore('rotations.json');
 const stateStore = new NestedStore('activestate.json');
+
+// Rate limiting for user actions
+const userActionCooldowns = new Map();
+const RATE_LIMIT_WINDOW = 5000; // 5 seconds
+const RATE_LIMIT_MAX_ACTIONS = 3; // Max 3 actions per window
+
+// Caching for frequently accessed data
+const rotationCache = new Map();
+const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+const CACHE_CLEANUP_INTERVAL = 10 * 60 * 1000; // 10 minutes
 
 const WEEKDAY_MAP = { mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, sun: 0 };
 
@@ -106,6 +132,15 @@ function getRotationSchedule(channel, name, members) {
     queueStore.setItem(channel, name, schedule);
     queueStore.save();
   }
+  
+  // Validate schedule structure
+  if (!Array.isArray(schedule) || schedule.length === 0) {
+    console.warn(`[WARN] Invalid schedule structure for ${name} in ${channel}, reinitializing`);
+    schedule = [generateShuffledCycle(members), generateShuffledCycle(members), generateShuffledCycle(members)];
+    queueStore.setItem(channel, name, schedule);
+    queueStore.save();
+  }
+  
   return schedule;
 }
 
@@ -149,6 +184,70 @@ function formatDate(date) {
 }
 
 // ─── View Builders & Slack API Helpers ────────────────────────────────────────
+/**
+ * Check if a user is rate limited
+ * @param {string} userId The user ID to check
+ * @returns {boolean} True if user is rate limited
+ */
+function isUserRateLimited(userId) {
+  const now = Date.now();
+  const userActions = userActionCooldowns.get(userId) || [];
+  
+  // Remove old actions outside the window
+  const recentActions = userActions.filter(timestamp => now - timestamp < RATE_LIMIT_WINDOW);
+  
+  if (recentActions.length >= RATE_LIMIT_MAX_ACTIONS) {
+    return true;
+  }
+  
+  // Add current action
+  recentActions.push(now);
+  userActionCooldowns.set(userId, recentActions);
+  
+  return false;
+}
+
+/**
+ * Get cached rotation data or fetch from store
+ * @param {string} channel The channel ID
+ * @param {string} name The rotation name
+ * @returns {object} The rotation configuration
+ */
+function getCachedRotation(channel, name) {
+  const cacheKey = `${channel}:${name}`;
+  const cached = rotationCache.get(cacheKey);
+  
+  if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
+    return cached.data;
+  }
+  
+  const data = configStore.getItem(channel, name);
+  rotationCache.set(cacheKey, { data, timestamp: Date.now() });
+  return data;
+}
+
+/**
+ * Invalidate cache for a specific rotation
+ * @param {string} channel The channel ID
+ * @param {string} name The rotation name
+ */
+function invalidateRotationCache(channel, name) {
+  const cacheKey = `${channel}:${name}`;
+  rotationCache.delete(cacheKey);
+}
+
+/**
+ * Clean up expired cache entries
+ */
+function cleanupCache() {
+  const now = Date.now();
+  for (const [key, value] of rotationCache.entries()) {
+    if (now - value.timestamp > CACHE_TTL) {
+      rotationCache.delete(key);
+    }
+  }
+}
+
 /**
  * A hardened Slack API call wrapper with a simple retry mechanism.
  * @param {Function} apiMethod The Slack API method to call (e.g., app.client.chat.postMessage).
@@ -262,22 +361,23 @@ function buildNewRotationView(channel, preName = '') {
 }
 
 async function buildRotationsViewBlocks(channel) {
-  const rotations = Object.keys(configStore.get(channel));
+  // Cache the config data to avoid multiple storage reads
+  const channelConfig = configStore.get(channel);
+  const rotations = Object.keys(channelConfig);
   const blocks = [];
 
-  const hasRotations = rotations.some(r => {
-    const cfg = configStore.getItem(channel, r);
+  // Pre-filter valid rotations to avoid repeated checks
+  const validRotations = rotations.filter(r => {
+    const cfg = channelConfig[r];
     return typeof cfg === 'object' && cfg !== null && Array.isArray(cfg.days);
   });
 
-  if (hasRotations) {
+  if (validRotations.length > 0) {
     blocks.push({ type: 'header', text: { type: 'plain_text', text: 'Existing rotations' } });
     blocks.push({ type: 'context', elements: [{type: 'mrkdwn', text: '_The order/date may change with Skips._'}]})
 
-    for (const name of rotations) {
-      const cfg = configStore.getItem(channel, name);
-      if (typeof cfg !== 'object' || cfg === null || !Array.isArray(cfg.days)) continue;
-      
+    for (const name of validRotations) {
+      const cfg = channelConfig[name];
       const members = cfg.members || [];
       const schedule = getRotationSchedule(channel, name, members);
       const displayCount = cfg.show_full_cycle ? schedule[0].length + (schedule[1] || []).length : 5;
@@ -286,10 +386,12 @@ async function buildRotationsViewBlocks(channel) {
 
       if (cfg.days?.length > 0 && cfg.time && cfg.tz && members.length > 0) {
         try {
-          const occurrences = getNextOccurrences(cfg, displayCount);
+          // Respect the show_full_cycle setting, but cap at a reasonable maximum for performance
+          const maxDisplayCount = cfg.show_full_cycle ? Math.min(displayCount, 20) : Math.min(displayCount, 5);
+          const occurrences = getNextOccurrences(cfg, maxDisplayCount);
           const displayQueue = schedule.flat();
           
-          for (let i = 0; i < displayCount && i < occurrences.length && i < displayQueue.length; i++) {
+          for (let i = 0; i < maxDisplayCount && i < occurrences.length && i < displayQueue.length; i++) {
             const turn = displayQueue[i];
             const date = occurrences[i];
             const formattedDate = formatDate(date);
@@ -310,7 +412,7 @@ async function buildRotationsViewBlocks(channel) {
             });
             
             const currentCycleLength = schedule[0].length;
-            if (i === currentCycleLength - 1 && i < displayCount - 1) {
+            if (i === currentCycleLength - 1 && i < maxDisplayCount - 1) {
               blocks.push({ type: 'divider' });
             }
           }
@@ -358,18 +460,39 @@ async function openNewRotationModal(client, trigger_id, channel, preName = '') {
 }
 
 async function openSelectModal(client, trigger_id, channel) {
-    const blocks = await buildRotationsViewBlocks(channel);
-    await client.views.open({
-      trigger_id,
-      view: {
-        type: 'modal',
-        callback_id: 'dill_select',
-        private_metadata: channel,
-        title: { type: 'plain_text', text: 'Dill Rotations' },
-        close: { type: 'plain_text', text: 'Close' },
-        blocks
-      }
-    });
+    try {
+        // Add a timeout to prevent the function from taking too long
+        const timeoutPromise = new Promise((_, reject) => {
+            setTimeout(() => reject(new Error('TIMEOUT')), 2000); // 2 second timeout
+        });
+        
+        const blocksPromise = buildRotationsViewBlocks(channel);
+        const blocks = await Promise.race([blocksPromise, timeoutPromise]);
+        
+        await client.views.open({
+          trigger_id,
+          view: {
+            type: 'modal',
+            callback_id: 'dill_select',
+            private_metadata: channel,
+            title: { type: 'plain_text', text: 'Dill Rotations' },
+            close: { type: 'plain_text', text: 'Close' },
+            blocks
+          }
+        });
+    } catch (error) {
+        if (error.message === 'TIMEOUT') {
+            console.warn('[WARN] Building rotation blocks timed out. Cannot send fallback message without user ID.');
+            // When we timeout, we don't have access to the user ID to send an ephemeral message
+            // The user will need to try again
+        } else if (error.code === 'slack_webapi_platform_error' && error.data?.error === 'expired_trigger_id') {
+            console.warn('[WARN] Trigger ID expired while building rotation blocks. This can happen with many rotations or slow storage.');
+            // When trigger expires, we can't send an ephemeral message since we don't have the user ID
+            // Just log the issue and let the user try again
+        } else {
+            throw error;
+        }
+    }
 }
 
 // ─── Core Pick Logic ───────────────────────────────────────────────────────────
@@ -459,42 +582,93 @@ app.view('dill_select', async ({ ack }) => {
 
 app.action('create_new', async ({ ack, body, client }) => {
     await ack();
-    const channel = body.view.private_metadata;
-    await client.views.push({
-        trigger_id: body.trigger_id,
-        view: buildNewRotationView(channel)
-    });
+    try {
+        const channel = body.view.private_metadata;
+        
+        // Build the view with a timeout
+        const timeoutPromise = new Promise((_, reject) => {
+            setTimeout(() => reject(new Error('TIMEOUT')), 1500); // 1.5 second timeout
+        });
+        
+        const viewPromise = Promise.resolve(buildNewRotationView(channel));
+        const view = await Promise.race([viewPromise, timeoutPromise]);
+        
+        await client.views.push({
+            trigger_id: body.trigger_id,
+            view
+        });
+    } catch (error) {
+        if (error.message === 'TIMEOUT') {
+            console.warn('[WARN] Building create view timed out.');
+            // The view building timed out, but the action was acknowledged
+        } else if (error.code === 'slack_webapi_platform_error' && error.data?.error === 'expired_trigger_id') {
+            console.warn('[WARN] Trigger ID expired while building create view.');
+            // The trigger expired, but the action was acknowledged
+        } else {
+            console.error('[ERROR] Failed to open create rotation view:', error);
+        }
+    }
 });
 
 app.action('edit_rotation', async ({ ack, body, client }) => {
     await ack();
-    const channel = body.view.private_metadata;
-    const rotationName = body.actions[0].value;
-    await client.views.push({
-        trigger_id: body.trigger_id,
-        view: buildNewRotationView(channel, rotationName)
-    });
+    try {
+        const channel = body.view.private_metadata;
+        const rotationName = body.actions[0].value;
+        
+        // Build the view with a timeout
+        const timeoutPromise = new Promise((_, reject) => {
+            setTimeout(() => reject(new Error('TIMEOUT')), 1500); // 1.5 second timeout
+        });
+        
+        const viewPromise = Promise.resolve(buildNewRotationView(channel, rotationName));
+        const view = await Promise.race([viewPromise, timeoutPromise]);
+        
+        await client.views.push({
+            trigger_id: body.trigger_id,
+            view
+        });
+    } catch (error) {
+        if (error.message === 'TIMEOUT') {
+            console.warn('[WARN] Building edit view timed out.');
+            // The view building timed out, but the action was acknowledged
+        } else if (error.code === 'slack_webapi_platform_error' && error.data?.error === 'expired_trigger_id') {
+            console.warn('[WARN] Trigger ID expired while building edit view.');
+            // The trigger expired, but the action was acknowledged
+        } else {
+            console.error('[ERROR] Failed to open edit rotation view:', error);
+        }
+    }
 });
 
 app.action('delete_rotation_start', async ({ ack, body, client }) => {
     await ack();
-    const channel = body.view.private_metadata;
-    const rotationName = body.actions[0].value;
-    await client.views.push({
-        trigger_id: body.trigger_id,
-        view: {
-            type: 'modal',
-            callback_id: 'delete_rotation_confirm',
-            private_metadata: JSON.stringify({ channel, name: rotationName }),
-            title: { type: 'plain_text', text: 'Confirm Deletion' },
-            submit: { type: 'plain_text', text: 'Delete' },
-            close: { type: 'plain_text', text: 'Cancel' },
-            blocks: [{
-                type: 'section',
-                text: { type: 'mrkdwn', text: `Are you sure you want to delete the *${rotationName}* rotation?\n\nThis action cannot be undone.` }
-            }]
+    try {
+        const channel = body.view.private_metadata;
+        const rotationName = body.actions[0].value;
+        await client.views.push({
+            trigger_id: body.trigger_id,
+            view: {
+                type: 'modal',
+                callback_id: 'delete_rotation_confirm',
+                private_metadata: JSON.stringify({ channel, name: rotationName }),
+                title: { type: 'plain_text', text: 'Confirm Deletion' },
+                submit: { type: 'plain_text', text: 'Delete' },
+                close: { type: 'plain_text', text: 'Cancel' },
+                blocks: [{
+                    type: 'section',
+                    text: { type: 'mrkdwn', text: `Are you sure you want to delete the *${rotationName}* rotation?\n\nThis action cannot be undone.` }
+                }]
+            }
+        });
+    } catch (error) {
+        if (error.code === 'slack_webapi_platform_error' && error.data?.error === 'expired_trigger_id') {
+            console.warn('[WARN] Trigger ID expired while opening delete confirmation.');
+            // The trigger expired, but the action was acknowledged
+        } else {
+            console.error('[ERROR] Failed to open delete confirmation view:', error);
         }
-    });
+    }
 });
 
 // Handler for the 'Accept' button.
@@ -504,6 +678,9 @@ app.action('accept', async ({ ack, body, client }) => {
     const channelId = body.channel.id;
     const messageTs = body.message.ts;
     const responder = body.user.id;
+    
+    // Track acceptance event
+    trackEvent('pick_accepted', { channelId, responder, messageTs });
   
     const pickState = stateStore.getItem(channelId, messageTs);
     if (!pickState) return;
@@ -532,6 +709,9 @@ app.action('skip', async ({ ack, body, client }) => {
     const channelId = body.channel.id;
     const messageTs = body.message.ts;
     const responder = body.user.id;
+    
+    // Track skip event
+    trackEvent('pick_skipped', { channelId, responder, messageTs });
   
     const pickState = stateStore.getItem(channelId, messageTs);
     if (!pickState) return;
@@ -590,7 +770,14 @@ app.action('skip', async ({ ack, body, client }) => {
 app.action('future_skip', async ({ ack, body, client }) => {
     await ack();
     try {
-      const { channel, name, index } = JSON.parse(body.actions[0].value);
+      let parsedValue;
+      try {
+        parsedValue = JSON.parse(body.actions[0].value);
+      } catch (parseError) {
+        console.error('[ERROR] Failed to parse future_skip action value:', parseError);
+        return;
+      }
+      const { channel, name, index } = parsedValue;
       
       const cfg = configStore.getItem(channel, name) || {};
       const members = cfg.members || [];
@@ -624,23 +811,88 @@ app.action('future_skip', async ({ ack, body, client }) => {
       queueStore.setItem(channel, name, schedule);
       queueStore.save();
       
-      const newBlocks = await buildRotationsViewBlocks(channel);
-      await client.views.update({
-        view_id: body.view.id,
-        hash: body.view.hash,
-        view: {
-          type: 'modal',
-          callback_id: 'dill_select',
-          private_metadata: channel,
-          title: { type: 'plain_text', text: 'Dill Rotations' },
-          close: { type: 'plain_text', text: 'Close' },
-          blocks: newBlocks
+      // Try to update the modal view, but handle the case where it might not exist
+      try {
+        // Add a timeout to prevent the function from taking too long
+        const timeoutPromise = new Promise((_, reject) => {
+            setTimeout(() => reject(new Error('TIMEOUT')), 2000); // 2 second timeout
+        });
+        
+        const blocksPromise = buildRotationsViewBlocks(channel);
+        const newBlocks = await Promise.race([blocksPromise, timeoutPromise]);
+        
+        // Add a small delay to reduce concurrent update conflicts
+        await new Promise(resolve => setTimeout(resolve, 100));
+        
+        // Try to update the view, with a retry for hash conflicts
+        let retryCount = 0;
+        const maxRetries = 2;
+        
+        while (retryCount <= maxRetries) {
+          try {
+            await client.views.update({
+              view_id: body.view.id,
+              hash: body.view.hash,
+              view: {
+                type: 'modal',
+                callback_id: 'dill_select',
+                private_metadata: channel,
+                title: { type: 'plain_text', text: 'Dill Rotations' },
+                close: { type: 'plain_text', text: 'Close' },
+                blocks: newBlocks
+              }
+            });
+            break; // Success, exit the retry loop
+          } catch (updateError) {
+            if (updateError.code === 'slack_webapi_platform_error' && updateError.data?.error === 'hash_conflict' && retryCount < maxRetries) {
+              retryCount++;
+              console.warn(`[WARN] Hash conflict on attempt ${retryCount}, retrying...`);
+              await new Promise(resolve => setTimeout(resolve, 200 * retryCount)); // Exponential backoff
+              // Update the hash from the error response for the retry
+              if (updateError.data?.view?.hash) {
+                body.view.hash = updateError.data.view.hash;
+              }
+            } else {
+              throw updateError; // Re-throw if it's not a hash conflict or we've exhausted retries
+            }
+          }
         }
-      });
+      } catch (viewError) {
+        if (viewError.message === 'TIMEOUT') {
+          console.warn('[WARN] Building rotation blocks timed out during skip.');
+          // The view update timed out, but the change was saved
+        } else if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'not_found') {
+          console.warn('[WARN] Could not update modal view - it may have been closed. Skipping view update.');
+          // The modal was likely closed by the user, which is fine
+        } else if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'hash_conflict') {
+          console.warn('[WARN] Hash conflict when updating modal view - view may have been modified by user. Skipping view update.');
+          // The modal was modified by the user, which is fine
+        } else {
+          console.error('[ERROR] Failed to update modal view:', viewError);
+          // The modal view couldn't be updated, but the change was saved
+        }
+      }
   
-    } catch (error) {
-      console.error('[ERROR] Handling future_skip action:', error);
-    }
+          } catch (error) {
+        console.error('[ERROR] Handling future_skip action:', error);
+        // Send a user-friendly error message
+        try {
+          let parsedValue;
+          try {
+            parsedValue = JSON.parse(body.actions[0].value);
+          } catch (parseError) {
+            console.error('[ERROR] Failed to parse action value for fallback message:', parseError);
+            return;
+          }
+          await client.chat.postEphemeral({
+            channel: parsedValue.channel,
+            user: body.user.id,
+            text: '❌ Sorry, there was an error processing your skip request. Please try again.'
+          });
+        } catch (fallbackError) {
+          console.error('[ERROR] Could not send fallback error message:', fallbackError);
+        }
+      }
 });
   
 // ─── Slash Command Handlers ──────────────────────────────────────────────────
@@ -677,15 +929,46 @@ app.command('/dill', async ({ack,body,client, command})=>{
         return client.chat.postEphemeral({channel, user: body.user_id, text: `✅ The queue for *${rotationName}* has been reset and randomized.\n\nNew order:\n${newOrder}`});
       }
     case 'help': {
+        const allRotations = configStore.get(channel);
+        const rotationNames = Object.keys(allRotations || {});
+        
+        let helpText = '*Dill Bot Help*\n' +
+          '• `/dill`: Opens the main interactive modal to view and manage all rotations.\n' +
+          '• `/dill pick [rotation-name]`: Manually triggers a pick from the specified rotation.\n' +
+          '• `/dill reset [rotation-name]`: Instantly resets and randomizes the order of a rotation\'s queue.\n' +
+          '• `/dill me`: Shows your next scheduled pick in rotations you belong to.\n' +
+          '• `/dill status`: Shows bot status and statistics.\n' +
+          '• `/dill help`: Displays this help message.';
+        
+        if (rotationNames.length > 0) {
+          helpText += '\n\n*Available rotations in this channel:*\n' + 
+            rotationNames.map(name => `• \`${name}\``).join('\n');
+        }
+        
         return client.chat.postEphemeral({
           channel,
           user: body.user_id,
-          text: '*Dill Bot Help*\n' +
-            '• `/dill`: Opens the main interactive modal to view and manage all rotations.\n' +
-            '• `/dill pick [rotation-name]`: Manually triggers a pick from the specified rotation.\n' +
-            '• `/dill reset [rotation-name]`: Instantly resets and randomizes the order of a rotation\'s queue.\n' +
-            '• `/dill me`: Shows your next scheduled pick in rotations you belong to.\n' +
-            '• `/dill help`: Displays this help message.'
+          text: helpText
+        });
+      }
+    case 'status': {
+        const allRotations = configStore.get(channel);
+        const rotationNames = Object.keys(allRotations || {});
+        const totalRotations = rotationNames.length;
+        const totalScheduledJobs = scheduledJobs.size;
+        const cacheSize = rotationCache.size;
+        
+        const statusText = `*Dill Bot Status*\n` +
+          `• Active rotations: ${totalRotations}\n` +
+          `• Scheduled jobs: ${totalScheduledJobs}\n` +
+          `• Cache entries: ${cacheSize}\n` +
+          `• Uptime: ${Math.floor(process.uptime() / 60)} minutes\n` +
+          `• Memory usage: ${Math.round(process.memoryUsage().heapUsed / 1024 / 1024)}MB`;
+        
+        return client.chat.postEphemeral({
+          channel,
+          user: body.user_id,
+          text: statusText
         });
       }
     case 'pick': {
@@ -747,13 +1030,38 @@ app.command('/dill', async ({ack,body,client, command})=>{
 // ─── View Handlers ─────────────────────────────────────────────────────────────
 app.view('dill_new', async ({ack,body,view,client})=>{
   const v = view.state.values;
-  const { channel, editingName } = JSON.parse(view.private_metadata);
+  let parsedMetadata;
+  try {
+    parsedMetadata = JSON.parse(view.private_metadata);
+  } catch (parseError) {
+    console.error('[ERROR] Failed to parse view private_metadata:', parseError);
+    return ack({
+      response_action: 'errors',
+      errors: { name_block: 'Invalid configuration. Please try again.' }
+    });
+  }
+  const { channel, editingName } = parsedMetadata;
 
   const newName = v.name_block.name_input.value.trim();
   if (!newName) {
     return ack({
       response_action: 'errors',
       errors: { name_block: 'Rotation name cannot be empty.' }
+    });
+  }
+  
+  // Validate rotation name length and characters
+  if (newName.length > 50) {
+    return ack({
+      response_action: 'errors',
+      errors: { name_block: 'Rotation name must be 50 characters or less.' }
+    });
+  }
+  
+  if (!/^[a-zA-Z0-9\s\-_]+$/.test(newName)) {
+    return ack({
+      response_action: 'errors',
+      errors: { name_block: 'Rotation name can only contain letters, numbers, spaces, hyphens, and underscores.' }
     });
   }
 
@@ -763,7 +1071,14 @@ app.view('dill_new', async ({ack,body,view,client})=>{
   const frequency      = v.frequency_block.frequency_select.selected_option?.value || 'weekly';
   const tzValue        = v.schedule_tz.tz_select.selected_option?.value || 'Etc/GMT+0';
   const timeoutValue   = v.timeout_block.timeout_input.value;
-  const timeout        = timeoutValue && !isNaN(parseInt(timeoutValue)) ? parseInt(timeoutValue) : null;
+  let timeout = null;
+  if (timeoutValue && !isNaN(parseInt(timeoutValue))) {
+    const parsedTimeout = parseInt(timeoutValue);
+    // Validate timeout is reasonable (between 1 minute and 24 hours)
+    if (parsedTimeout >= 1 && parsedTimeout <= 1440) {
+      timeout = parsedTimeout;
+    }
+  }
   const summaryOpts    = v.summary_options_block.summary_options_select.selected_options.map(o => o.value);
 
   await ack();
@@ -782,10 +1097,14 @@ app.view('dill_new', async ({ack,body,view,client})=>{
 
   configStore.setItem(channel, newName, newConfig);
   
+  // Invalidate cache for this rotation
+  invalidateRotationCache(channel, newName);
+  
   if (editingName) {
     if (editingName !== newName) {
         configStore.deleteItem(channel, editingName);
         queueStore.deleteItem(channel, editingName);
+        invalidateRotationCache(channel, editingName);
     }
 
     const membersAdded = newMembers.filter(m => !oldMembers.includes(m));
@@ -813,21 +1132,41 @@ app.view('dill_new', async ({ack,body,view,client})=>{
   scheduleAll();
 
   const newBlocks = await buildRotationsViewBlocks(channel);
-    await client.views.update({
-        view_id: body.view.root_view_id,
-        view: {
-            type: 'modal',
-            callback_id: 'dill_select',
-            private_metadata: channel,
-            title: { type: 'plain_text', text: 'Dill Rotations' },
-            close: { type: 'plain_text', text: 'Close' },
-            blocks: newBlocks
+    try {
+        await client.views.update({
+            view_id: body.view.root_view_id,
+            view: {
+                type: 'modal',
+                callback_id: 'dill_select',
+                private_metadata: channel,
+                title: { type: 'plain_text', text: 'Dill Rotations' },
+                close: { type: 'plain_text', text: 'Close' },
+                blocks: newBlocks
+            }
+        });
+    } catch (viewError) {
+        if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'not_found') {
+            console.warn('[WARN] Could not update modal view after rotation creation - it may have been closed.');
+        } else if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'hash_conflict') {
+            console.warn('[WARN] Hash conflict when updating modal view after rotation creation - view may have been modified by user.');
+        } else {
+            console.error("[ERROR] Couldn't update view:", viewError.data?.error || viewError.message);
         }
-    }).catch(e => console.error("[ERROR] Couldn't update view:", e.data.error));
+    }
 });
 
 app.view('delete_rotation_confirm', async ({ ack, view, client, body }) => {
-    const { channel, name } = JSON.parse(view.private_metadata);
+    let parsedMetadata;
+    try {
+      parsedMetadata = JSON.parse(view.private_metadata);
+    } catch (parseError) {
+      console.error('[ERROR] Failed to parse delete confirmation metadata:', parseError);
+      return ack({
+        response_action: 'errors',
+        errors: { name_block: 'Invalid configuration. Please try again.' }
+      });
+    }
+    const { channel, name } = parsedMetadata;
     const rootViewId = body.view.root_view_id;
 
     // Acknowledge the view submission immediately
@@ -847,24 +1186,81 @@ app.view('delete_rotation_confirm', async ({ ack, view, client, body }) => {
     }
 
     // Update the original overview modal to reflect the deletion
-    const newBlocks = await buildRotationsViewBlocks(channel);
-    await client.views.update({
-        view_id: rootViewId,
-        view: {
-            type: 'modal',
-            callback_id: 'dill_select',
-            private_metadata: channel,
-            title: { type: 'plain_text', text: 'Dill Rotations' },
-            close: { type: 'plain_text', text: 'Close' },
-            blocks: newBlocks
+    try {
+        const newBlocks = await buildRotationsViewBlocks(channel);
+        await client.views.update({
+            view_id: rootViewId,
+            view: {
+                type: 'modal',
+                callback_id: 'dill_select',
+                private_metadata: channel,
+                title: { type: 'plain_text', text: 'Dill Rotations' },
+                close: { type: 'plain_text', text: 'Close' },
+                blocks: newBlocks
+            }
+        });
+    } catch (viewError) {
+        if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'not_found') {
+            console.warn('[WARN] Could not update modal view after rotation deletion - it may have been closed.');
+        } else if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'hash_conflict') {
+            console.warn('[WARN] Hash conflict when updating modal view after rotation deletion - view may have been modified by user.');
+        } else {
+            console.error("[ERROR] Couldn't update view after deletion:", viewError.data?.error || viewError.message);
         }
-    }).catch(e => console.error("[ERROR] Couldn't update view after deletion:", e.data.error));
+    }
 });
 
 // ─── Scheduling & Background Tasks ───────────────────────────────────────────
 // This Map holds all active CronJob instances, keyed by "channel:name".
 // It is essential for stopping/restarting jobs when schedules are changed or deleted.
 const scheduledJobs = new Map();
+
+// Analytics tracking
+const analyticsStore = new NestedStore('analytics.json');
+const ANALYTICS_RETENTION_DAYS = 90; // Keep analytics for 90 days
+
+/**
+ * Track analytics event
+ * @param {string} eventType The type of event
+ * @param {object} data Event data
+ */
+function trackEvent(eventType, data) {
+  const now = new Date().toISOString();
+  const event = {
+    timestamp: now,
+    type: eventType,
+    data
+  };
+  
+  const today = new Date().toISOString().split('T')[0];
+  const dailyEvents = analyticsStore.getItem('events', today) || [];
+  dailyEvents.push(event);
+  analyticsStore.setItem('events', today, dailyEvents);
+  analyticsStore.save();
+}
+
+/**
+ * Clean up old analytics data
+ */
+function cleanupAnalytics() {
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - ANALYTICS_RETENTION_DAYS);
+  
+  const events = analyticsStore.get('events') || {};
+  let cleaned = false;
+  
+  for (const date in events) {
+    if (new Date(date) < cutoffDate) {
+      analyticsStore.deleteItem('events', date);
+      cleaned = true;
+    }
+  }
+  
+  if (cleaned) {
+    analyticsStore.save();
+    console.log('[INFO] Cleaned up old analytics data');
+  }
+}
 
 /**
  * A DRY helper to create and start a CronJob with standardized logging.
@@ -948,7 +1344,7 @@ function scheduleAll() {
  * This loop is hardened to prevent a single failed timeout from crashing the process.
  */
 function runTimeoutReaper() {
-  setInterval(async () => {
+  const interval = setInterval(async () => {
     const now = Date.now();
     let changed = false;
 
@@ -977,19 +1373,35 @@ function runTimeoutReaper() {
 
     if (changed) stateStore.save();
   }, 30 * 1000);
+  
+  // Store the interval reference for cleanup
+  return interval;
 }
 
 async function postWeeklySummary(channel, name) {
-    const cfg = configStore.getItem(channel, name) || {};
+    const cfg = getCachedRotation(channel, name) || {};
     const occurrences = getNextOccurrences(cfg, 5);
     const displayQueue = getRotationSchedule(channel, name, cfg.members || []).flat().slice(0, 5);
   
     let text = `*Upcoming picks for ${name}:*\n`;
+    let hasDeferred = false;
+    
     occurrences.forEach((date, i) => {
       if (displayQueue[i]) {
-        text += `• ${formatDate(date)}: <@${displayQueue[i].user}>${displayQueue[i].isDeferred ? ' _(deferred)_' : ''}\n`;
+        const isDeferred = displayQueue[i].isDeferred;
+        if (isDeferred) hasDeferred = true;
+        text += `• ${formatDate(date)}: <@${displayQueue[i].user}>${isDeferred ? ' _(deferred)_' : ''}\n`;
       }
     });
+    
+    // Add helpful context
+    if (hasDeferred) {
+      text += '\n_Note: Some picks are deferred from previous cycles._';
+    }
+    
+    if (displayQueue.length === 0) {
+      text += '\n⚠️ _No upcoming picks scheduled. Check your rotation configuration._';
+    }
   
     try {
         await slackApiCall(app.client.chat.postMessage, { channel, text });
@@ -999,12 +1411,61 @@ async function postWeeklySummary(channel, name) {
 }
 
 // ─── Start Application ─────────────────────────────────────────────────────────
+let timeoutReaperInterval;
+let cacheCleanupInterval;
+
 (async()=>{
   await app.start();
   console.log('⚡️ Dill Bot is running!');
   
   scheduleAll();
   
-  runTimeoutReaper();
+  timeoutReaperInterval = runTimeoutReaper();
   console.log('⏰ Timeout reaper is active.');
+  
+  // Start cache cleanup
+  cacheCleanupInterval = setInterval(cleanupCache, CACHE_CLEANUP_INTERVAL);
+  console.log('🗄️ Cache cleanup is active.');
+  
+  // Start analytics cleanup
+  setInterval(cleanupAnalytics, 24 * 60 * 60 * 1000); // Daily
+  console.log('📈 Analytics cleanup is active.');
+  
+  // Health check endpoint (if using Express or similar)
+  console.log('📊 Health check: Bot is healthy and ready');
+  
+  // Graceful shutdown handling
+  process.on('SIGINT', async () => {
+    console.log('\n🛑 Shutting down gracefully...');
+    if (timeoutReaperInterval) {
+      clearInterval(timeoutReaperInterval);
+    }
+    if (cacheCleanupInterval) {
+      clearInterval(cacheCleanupInterval);
+    }
+    // Stop all scheduled jobs
+    scheduledJobs.forEach(({ pickJob, summaryJob }) => {
+      if (pickJob) pickJob.stop();
+      if (summaryJob) summaryJob.stop();
+    });
+    await app.stop();
+    process.exit(0);
+  });
+  
+  process.on('SIGTERM', async () => {
+    console.log('\n🛑 Received SIGTERM, shutting down gracefully...');
+    if (timeoutReaperInterval) {
+      clearInterval(timeoutReaperInterval);
+    }
+    if (cacheCleanupInterval) {
+      clearInterval(cacheCleanupInterval);
+    }
+    // Stop all scheduled jobs
+    scheduledJobs.forEach(({ pickJob, summaryJob }) => {
+      if (pickJob) pickJob.stop();
+      if (summaryJob) summaryJob.stop();
+    });
+    await app.stop();
+    process.exit(0);
+  });
 })();

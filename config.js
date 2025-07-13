@@ -1,0 +1,42 @@
+// Configuration file for Dill Bot
+module.exports = {
+  // Performance settings
+  CACHE_TTL: 5 * 60 * 1000, // 5 minutes
+  CACHE_CLEANUP_INTERVAL: 10 * 60 * 1000, // 10 minutes
+  RATE_LIMIT_WINDOW: 5000, // 5 seconds
+  RATE_LIMIT_MAX_ACTIONS: 3, // Max 3 actions per window
+  
+  // Analytics settings
+  ANALYTICS_RETENTION_DAYS: 90,
+  
+  // Timeout settings
+  DEFAULT_TIMEOUT_MINUTES: 180,
+  MAX_TIMEOUT_MINUTES: 1440, // 24 hours
+  MIN_TIMEOUT_MINUTES: 1,
+  
+  // Display settings
+  MAX_DISPLAY_ITEMS: 5,
+  MAX_DISPLAY_ITEMS_FULL_CYCLE: 20, // When show_full_cycle is enabled
+  MAX_ROTATION_NAME_LENGTH: 50,
+  
+  // Validation patterns
+  ROTATION_NAME_PATTERN: /^[a-zA-Z0-9\s\-_]+$/,
+  
+  // File paths
+  CONFIG_FILE: 'configs.json',
+  QUEUE_FILE: 'rotations.json',
+  STATE_FILE: 'activestate.json',
+  ANALYTICS_FILE: 'analytics.json',
+  
+  // Logging
+  LOG_LEVEL: process.env.LOG_LEVEL || 'INFO',
+  
+  // Timezone options (UTC offsets from -12 to +14)
+  TIMEZONE_OFFSETS: Array.from({ length: 27 }, (_, i) => {
+    const offset = 12 - i;
+    return {
+      label: `UTC${offset >= 0 ? '+' : ''}${offset.toString().padStart(2, '0')}:00`,
+      value: `Etc/GMT${offset > 0 ? `-${offset}` : `+${Math.abs(offset)}`}`
+    };
+  })
+}; 
