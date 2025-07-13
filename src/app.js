@@ -1,0 +1,600 @@
+/**
+ * Main Dill Bot application.
+ * 
+ * This is the core application that orchestrates all the services and
+ * handles Slack interactions. It's designed to be modular, testable,
+ * and easy to understand for junior engineers.
+ */
+
+require('dotenv').config();
+
+const { App, SocketModeReceiver, LogLevel } = require('@slack/bolt');
+
+// Import our modular services and utilities
+const NestedStore = require('./stores/NestedStore');
+const AnalyticsService = require('./services/analyticsService');
+const SchedulerService = require('./services/schedulerService');
+const TimeoutService = require('./services/timeoutService');
+const { 
+  slackApiCall, 
+  RateLimiter, 
+  buildPickBlocks, 
+  buildNewRotationView 
+} = require('./utils/slackHelpers');
+const { 
+  getNextOccurrences, 
+  formatDate, 
+  generateTimezoneOptions 
+} = require('./utils/dateHelpers');
+const { 
+  getNextUser, 
+  handleUserSkip, 
+  handleFutureSkip 
+} = require('./utils/rotationHelpers');
+
+// Import configuration
+const config = require('../config');
+
+/**
+ * Main Dill Bot application class.
+ * 
+ * This class orchestrates all the bot's functionality including:
+ * - Slack event handling
+ * - Rotation management
+ * - Scheduling
+ * - Timeout management
+ * - Analytics tracking
+ */
+class DillBot {
+  /**
+   * Creates a new DillBot instance.
+   */
+  constructor() {
+    // Store configuration
+    this.config = config;
+    
+    // Initialize data stores
+    this.configStore = new NestedStore('configs.json');
+    this.queueStore = new NestedStore('rotations.json');
+    this.stateStore = new NestedStore('activestate.json');
+    
+    // Initialize services
+    this.analyticsService = new AnalyticsService(config.ANALYTICS_RETENTION_DAYS);
+    this.schedulerService = new SchedulerService();
+    this.timeoutService = new TimeoutService(
+      this.stateStore, 
+      this.handlePickTimeout.bind(this)
+    );
+    
+    // Initialize rate limiter
+    this.rateLimiter = new RateLimiter(
+      config.RATE_LIMIT_WINDOW, 
+      config.RATE_LIMIT_MAX_ACTIONS
+    );
+    
+    // Initialize Slack app
+    this.initializeSlackApp();
+    
+    // Generate timezone options once
+    this.timezoneOptions = generateTimezoneOptions();
+  }
+
+  /**
+   * Initializes the Slack Bolt app with all event handlers.
+   */
+  initializeSlackApp() {
+    const socketReceiver = new SocketModeReceiver({
+      appToken: process.env.SLACK_APP_TOKEN,
+      logLevel: LogLevel.WARN,
+    });
+
+    this.app = new App({
+      token: process.env.SLACK_BOT_TOKEN,
+      signingSecret: process.env.SLACK_SIGNING_SECRET,
+      receiver: socketReceiver,
+      logLevel: LogLevel.INFO,
+    });
+
+    // Set up all event handlers
+    this.setupEventHandlers();
+  }
+
+  /**
+   * Sets up all Slack event handlers.
+   */
+  setupEventHandlers() {
+    // Import action handlers
+    const ActionHandlers = require('./handlers/actionHandlers');
+    this.actionHandlers = new ActionHandlers(this);
+    
+    // Slash command handler
+    this.app.command('/dill', this.handleSlashCommand.bind(this));
+    
+    // View submission handlers
+    this.app.view('dill_select', this.actionHandlers.handleViewSubmission.bind(this.actionHandlers));
+    this.app.view('dill_new', this.actionHandlers.handleRotationFormSubmission.bind(this.actionHandlers));
+    this.app.view('delete_rotation_confirm', this.actionHandlers.handleDeleteConfirmation.bind(this.actionHandlers));
+    
+    // Action handlers
+    this.app.action('create_new', this.actionHandlers.handleCreateNewAction.bind(this.actionHandlers));
+    this.app.action('edit_rotation', this.actionHandlers.handleEditRotationAction.bind(this.actionHandlers));
+    this.app.action('delete_rotation_start', this.actionHandlers.handleDeleteStartAction.bind(this.actionHandlers));
+    this.app.action('accept', this.actionHandlers.handleAcceptAction.bind(this.actionHandlers));
+    this.app.action('skip', this.actionHandlers.handleSkipAction.bind(this.actionHandlers));
+    this.app.action('future_skip', this.actionHandlers.handleFutureSkipAction.bind(this.actionHandlers));
+  }
+
+  /**
+   * Handles the main slash command with subcommands.
+   */
+  async handleSlashCommand({ ack, body, client, command }) {
+    await ack();
+    
+    const channel = body.channel_id;
+    const text = (command.text || '').trim();
+    const [subcommand, ...args] = text.split(' ');
+
+    switch (subcommand.toLowerCase()) {
+      case 'reset':
+        await this.handleResetCommand(client, body, channel, args);
+        break;
+      case 'help':
+        await this.handleHelpCommand(client, body, channel);
+        break;
+      case 'status':
+        await this.handleStatusCommand(client, body, channel);
+        break;
+      case 'pick':
+        await this.handlePickCommand(client, body, channel, args);
+        break;
+      case 'me':
+        await this.handleMeCommand(client, body, channel);
+        break;
+      default:
+        if (text) {
+          await this.openNewRotationModal(client, body.trigger_id, channel, text);
+        } else {
+          await this.openSelectModal(client, body.trigger_id, channel);
+        }
+    }
+  }
+
+  /**
+   * Handles the reset command for a rotation.
+   */
+  async handleResetCommand(client, body, channel, args) {
+    const rotationName = args.join(' ');
+    if (!rotationName) {
+      return client.chat.postEphemeral({
+        channel, 
+        user: body.user_id, 
+        text: 'Please specify which rotation to reset. Usage: `/dill reset [rotation name]`'
+      });
+    }
+    
+    const cfg = this.configStore.getItem(channel, rotationName);
+    if (!cfg) {
+      return client.chat.postEphemeral({
+        channel, 
+        user: body.user_id, 
+        text: `Could not find a rotation named *${rotationName}*.`
+      });
+    }
+    
+    const members = cfg.members || [];
+    if (members.length < 2) {
+      return client.chat.postEphemeral({
+        channel, 
+        user: body.user_id, 
+        text: `The *${rotationName}* rotation has too few members to reset.`
+      });
+    }
+    
+    // Reset the rotation schedule
+    const { generateShuffledCycle } = require('./utils/rotationHelpers');
+    const newSchedule = [
+      generateShuffledCycle(members),
+      generateShuffledCycle(members),
+      generateShuffledCycle(members)
+    ];
+    
+    this.queueStore.setItem(channel, rotationName, newSchedule);
+    this.queueStore.save();
+    
+    const newOrder = newSchedule[0].map((turn, i) => `${i+1}. <@${turn.user}>`).join('\n');
+    return client.chat.postEphemeral({
+      channel, 
+      user: body.user_id, 
+      text: `✅ The queue for *${rotationName}* has been reset and randomized.\n\nNew order:\n${newOrder}`
+    });
+  }
+
+  /**
+   * Handles the help command.
+   */
+  async handleHelpCommand(client, body, channel) {
+    const allRotations = this.configStore.get(channel);
+    const rotationNames = Object.keys(allRotations || {});
+    
+    let helpText = '*Dill Bot Help*\n' +
+      '• `/dill`: Opens the main interactive modal to view and manage all rotations.\n' +
+      '• `/dill pick [rotation-name]`: Manually triggers a pick from the specified rotation.\n' +
+      '• `/dill reset [rotation-name]`: Instantly resets and randomizes the order of a rotation\'s queue.\n' +
+      '• `/dill me`: Shows your next scheduled pick in rotations you belong to.\n' +
+      '• `/dill status`: Shows bot status and statistics.\n' +
+      '• `/dill help`: Displays this help message.';
+    
+    if (rotationNames.length > 0) {
+      helpText += '\n\n*Available rotations in this channel:*\n' + 
+        rotationNames.map(name => `• \`${name}\``).join('\n');
+    }
+    
+    return client.chat.postEphemeral({
+      channel,
+      user: body.user_id,
+      text: helpText
+    });
+  }
+
+  /**
+   * Handles the status command.
+   */
+  async handleStatusCommand(client, body, channel) {
+    const allRotations = this.configStore.get(channel);
+    const rotationNames = Object.keys(allRotations || {});
+    const totalRotations = rotationNames.length;
+    const totalScheduledJobs = this.schedulerService.getActiveJobCount();
+    
+    const statusText = `*Dill Bot Status*\n` +
+      `• Active rotations: ${totalRotations}\n` +
+      `• Scheduled jobs: ${totalScheduledJobs}\n` +
+      `• Uptime: ${Math.floor(process.uptime() / 60)} minutes\n` +
+      `• Memory usage: ${Math.round(process.memoryUsage().heapUsed / 1024 / 1024)}MB`;
+    
+    return client.chat.postEphemeral({
+      channel,
+      user: body.user_id,
+      text: statusText
+    });
+  }
+
+  /**
+   * Handles the pick command.
+   */
+  async handlePickCommand(client, body, channel, args) {
+    const rotationName = args.join(' ');
+    if (!rotationName) {
+      return client.chat.postEphemeral({
+        channel, 
+        user: body.user_id, 
+        text: 'Please specify which rotation to pick from. Usage: `/dill pick [rotation name]`'
+      });
+    }
+
+    const cfg = this.configStore.getItem(channel, rotationName);
+    if (cfg) {
+      console.log(`[INFO] Manual trigger: Starting rotation "${rotationName}" in channel ${channel}`);
+      await client.chat.postEphemeral({
+        channel, 
+        user: body.user_id, 
+        text: `Manually starting rotation *${rotationName}*...`
+      });
+      return this.startPick(channel, rotationName);
+    } else {
+      return client.chat.postEphemeral({
+        channel, 
+        user: body.user_id, 
+        text: `Could not find a rotation named *${rotationName}*.`
+      });
+    }
+  }
+
+  /**
+   * Handles the me command to show user's upcoming picks.
+   */
+  async handleMeCommand(client, body, channel) {
+    const userId = body.user_id;
+    const allRotations = this.configStore.get(channel);
+    let userScheduleText = [];
+
+    for (const name of Object.keys(allRotations)) {
+      const cfg = allRotations[name];
+      if (cfg.members?.includes(userId)) {
+        const schedule = this.getRotationSchedule(channel, name, cfg.members);
+        const flatQueue = schedule.flat();
+        const userIndex = flatQueue.findIndex(turn => turn.user === userId);
+
+        if (userIndex !== -1) {
+          const nextOccurrences = getNextOccurrences(cfg, userIndex + 1);
+          if (nextOccurrences.length > userIndex) {
+            const nextDate = formatDate(nextOccurrences[userIndex]);
+            userScheduleText.push(`• *${name}*: Your next turn is on *${nextDate}*`);
+          }
+        }
+      }
+    }
+
+    const responseText = userScheduleText.length > 0
+      ? `Here are your upcoming rotation duties in this channel:\n${userScheduleText.join('\n')}`
+      : "You are not currently a member of any active rotations in this channel.";
+
+    await client.chat.postEphemeral({ channel, user: userId, text: responseText });
+  }
+
+  /**
+   * Opens the main rotation selection modal.
+   */
+  async openSelectModal(client, trigger_id, channel) {
+    try {
+      const timeoutPromise = new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('TIMEOUT')), 2000);
+      });
+      
+      const blocksPromise = this.buildRotationsViewBlocks(channel);
+      const blocks = await Promise.race([blocksPromise, timeoutPromise]);
+      
+      await client.views.open({
+        trigger_id,
+        view: {
+          type: 'modal',
+          callback_id: 'dill_select',
+          private_metadata: channel,
+          title: { type: 'plain_text', text: 'Dill Rotations' },
+          close: { type: 'plain_text', text: 'Close' },
+          blocks
+        }
+      });
+    } catch (error) {
+      if (error.message === 'TIMEOUT') {
+        console.warn('[WARN] Building rotation blocks timed out.');
+      } else if (error.code === 'slack_webapi_platform_error' && error.data?.error === 'expired_trigger_id') {
+        console.warn('[WARN] Trigger ID expired while building rotation blocks.');
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  /**
+   * Opens the new rotation creation modal.
+   */
+  async openNewRotationModal(client, trigger_id, channel, preName = '') {
+    const existingConfig = preName ? this.configStore.getItem(channel, preName) : null;
+    const view = buildNewRotationView(channel, preName, existingConfig, this.timezoneOptions);
+    
+    await client.views.open({
+      trigger_id,
+      view
+    });
+  }
+
+  /**
+   * Builds the new rotation view for the action handlers.
+   */
+  buildNewRotationView(channel, preName = '') {
+    const existingConfig = preName ? this.configStore.getItem(channel, preName) : null;
+    return buildNewRotationView(channel, preName, existingConfig, this.timezoneOptions);
+  }
+
+  /**
+   * Builds the rotation overview blocks for the main modal.
+   */
+  async buildRotationsViewBlocks(channel) {
+    const channelConfig = this.configStore.get(channel);
+    const rotations = Object.keys(channelConfig);
+    const blocks = [];
+
+    const validRotations = rotations.filter(r => {
+      const cfg = channelConfig[r];
+      return typeof cfg === 'object' && cfg !== null && Array.isArray(cfg.days);
+    });
+
+    if (validRotations.length > 0) {
+      blocks.push({ type: 'header', text: { type: 'plain_text', text: 'Existing rotations' } });
+      blocks.push({ type: 'context', elements: [{type: 'mrkdwn', text: '_The order/date may change with Skips._'}]});
+
+      for (const name of validRotations) {
+        const cfg = channelConfig[name];
+        const members = cfg.members || [];
+        const schedule = this.getRotationSchedule(channel, name, members);
+        const displayCount = cfg.show_full_cycle ? 
+          schedule[0].length + (schedule[1] || []).length : 
+          config.MAX_DISPLAY_ITEMS;
+
+        blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `*${name}*` } });
+
+        if (cfg.days?.length > 0 && cfg.time && cfg.tz && members.length > 0) {
+          try {
+            const maxDisplayCount = cfg.show_full_cycle ? 
+              Math.min(displayCount, config.MAX_DISPLAY_ITEMS_FULL_CYCLE) : 
+              Math.min(displayCount, config.MAX_DISPLAY_ITEMS);
+            
+            const occurrences = getNextOccurrences(cfg, maxDisplayCount);
+            const displayQueue = schedule.flat();
+            
+            for (let i = 0; i < maxDisplayCount && i < occurrences.length && i < displayQueue.length; i++) {
+              const turn = displayQueue[i];
+              const date = occurrences[i];
+              const formattedDate = formatDate(date);
+              
+              let userText = `<@${turn.user}>`;
+              if (turn.isDeferred) userText += ' _(deferred)_';
+              
+              const value = JSON.stringify({ channel, name, user: turn.user, index: i });
+              blocks.push({
+                type: 'section',
+                text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}` },
+                accessory: {
+                  type: 'button',
+                  text: { type: 'plain_text', text: 'Skip', emoji: true },
+                  action_id: 'future_skip',
+                  value
+                }
+              });
+              
+              const currentCycleLength = schedule[0].length;
+              if (i === currentCycleLength - 1 && i < maxDisplayCount - 1) {
+                blocks.push({ type: 'divider' });
+              }
+            }
+          } catch (error) {
+            console.error(`Error calculating next dates for "${name}":`, error);
+            blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Could not calculate schedule._' } });
+          }
+        } else if (members.length === 0) {
+          blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_This rotation has no members._' } });
+        } else {
+          blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Rotation is missing a schedule (days, time, or timezone)._' } });
+        }
+
+        blocks.push({
+          type: 'actions',
+          elements: [
+            { type: 'button', text: { type: 'plain_text', text: 'Edit' }, action_id: 'edit_rotation', value: name },
+            { type: 'button', text: { type: 'plain_text', text: 'Delete' }, action_id: 'delete_rotation_start', value: name, style: 'danger' }
+          ]
+        });
+        blocks.push({ type: 'divider' });
+      }
+    } else {
+      blocks.push({
+        type: 'section',
+        text: { type: 'mrkdwn', text: "Welcome to Dill Rotations! 🥒\n\nThis bot helps you manage on-call shifts and other scheduled hand-offs. There are no rotations set up in this channel yet." }
+      });
+    }
+
+    blocks.push({ type: 'divider' });
+    blocks.push({
+      type: 'section',
+      text: { type: 'mrkdwn', text: '*Create a new rotation*' },
+      accessory: { type: 'button', text: { type: 'plain_text', text: 'New Rotation' }, action_id: 'create_new', style: 'primary' }
+    });
+
+    return blocks;
+  }
+
+  /**
+   * Starts a rotation pick.
+   */
+  async startPick(channel, name) {
+    const cfg = this.configStore.getItem(channel, name);
+    const turn = getNextUser(this.queueStore, channel, name, cfg);
+
+    if (!turn) return; // No users in the rotation.
+
+    const blocks = buildPickBlocks(name, turn.user);
+
+    try {
+      await slackApiCall(this.app.client.conversations.join, { channel });
+    } catch (e) {
+      console.warn(`[WARN] Could not join channel ${channel}. This is expected in DMs. Error: ${e.data.error}`);
+    }
+    
+    try {
+      const response = await slackApiCall(this.app.client.chat.postMessage, {
+        channel,
+        text: `A new rotation pick for ${name}`,
+        blocks
+      });
+
+      // Set timeout for this pick if configured
+      this.timeoutService.setTimeoutForPick(
+        channel, 
+        response.ts, 
+        { name, user: turn.user }, 
+        cfg.timeout
+      );
+    } catch (error) {
+      console.error(`[ERROR] Failed to send pick message for ${name} in ${channel}.`, error);
+    }
+  }
+
+  /**
+   * Handles pick timeout by moving to the next person.
+   */
+  async handlePickTimeout(channelId, messageTs, pick) {
+    try {
+      await slackApiCall(this.app.client.chat.postMessage, {
+        channel: channelId,
+        thread_ts: messageTs,
+        text: `*${pick.name}*: <@${pick.user}> did not respond in time. Moving to the next person.`
+      });
+      
+      await this.startPick(channelId, pick.name);
+    } catch (error) {
+      console.error(`[ERROR] Failed to handle timeout for ${pick.name}:`, error);
+    }
+  }
+
+  /**
+   * Gets rotation schedule with proper error handling.
+   */
+  getRotationSchedule(channel, name, members) {
+    const { getRotationSchedule } = require('./utils/rotationHelpers');
+    return getRotationSchedule(this.queueStore, channel, name, members);
+  }
+
+  /**
+   * Schedules all rotations from storage.
+   */
+  scheduleAll() {
+    console.log('[INFO] Initializing schedules from storage...');
+    this.schedulerService.stopAllJobs();
+    
+    const allChannels = this.configStore.data || {};
+    Object.keys(allChannels).forEach(channel => {
+      const rotationsInChannel = allChannels[channel] || {};
+      Object.keys(rotationsInChannel).forEach(name => {
+        const cfg = this.configStore.getItem(channel, name);
+        if (cfg?.days) {
+          this.schedulerService.scheduleJob(channel, name, cfg, this.startPick.bind(this));
+        }
+      });
+    });
+    
+    console.log(`[INFO] Initialization complete. ${this.schedulerService.getActiveJobCount()} jobs are active.`);
+  }
+
+  /**
+   * Starts the bot and all background services.
+   */
+  async start() {
+    await this.app.start();
+    console.log('⚡️ Dill Bot is running!');
+    
+    this.scheduleAll();
+    this.timeoutService.startTimeoutReaper();
+    
+    // Start analytics cleanup
+    setInterval(() => this.analyticsService.cleanupAnalytics(), 24 * 60 * 60 * 1000); // Daily
+    console.log('📈 Analytics cleanup is active.');
+    
+    // Log startup information
+    const activeJobs = this.schedulerService.getActiveJobCount();
+    const memoryUsage = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
+    console.log(`📊 Health check: Bot is healthy and ready`);
+    console.log(`📊 Active scheduled jobs: ${activeJobs}`);
+    console.log(`📊 Memory usage: ${memoryUsage}MB`);
+    
+    // Set up graceful shutdown
+    this.setupGracefulShutdown();
+  }
+
+  /**
+   * Sets up graceful shutdown handlers.
+   */
+  setupGracefulShutdown() {
+    const shutdown = async (signal) => {
+      console.log(`\n🛑 Received ${signal}, shutting down gracefully...`);
+      this.timeoutService.stopTimeoutReaper();
+      this.schedulerService.stopAllJobs();
+      await this.app.stop();
+      process.exit(0);
+    };
+
+    process.on('SIGINT', () => shutdown('SIGINT'));
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+  }
+}
+
+module.exports = DillBot; 

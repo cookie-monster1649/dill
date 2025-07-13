@@ -1,0 +1,36 @@
+version: '3.8'
+
+services:
+  dill-bot:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: runner
+    container_name: dill-bot
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+    env_file:
+      - ../.env
+    volumes:
+      # Mount data directory for persistent storage
+      - ../data:/app/data
+      # Mount existing JSON files for migration
+      - ../configs.json:/app/configs.json
+      - ../rotations.json:/app/rotations.json
+      - ../activestate.json:/app/activestate.json
+    healthcheck:
+      test: ["CMD", "node", "-e", "console.log('Health check passed')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - dill-network
+
+networks:
+  dill-network:
+    driver: bridge 

@@ -1,8 +1,9 @@
 // Configuration file for Dill Bot
 module.exports = {
+  // Environment
+  NODE_ENV: process.env.NODE_ENV || 'development',
+  
   // Performance settings
-  CACHE_TTL: 5 * 60 * 1000, // 5 minutes
-  CACHE_CLEANUP_INTERVAL: 10 * 60 * 1000, // 10 minutes
   RATE_LIMIT_WINDOW: 5000, // 5 seconds
   RATE_LIMIT_MAX_ACTIONS: 3, // Max 3 actions per window
   
@@ -30,6 +31,9 @@ module.exports = {
   
   // Logging
   LOG_LEVEL: process.env.LOG_LEVEL || 'INFO',
+  
+  // Production settings
+  IS_PRODUCTION: process.env.NODE_ENV === 'production',
   
   // Timezone options (UTC offsets from -12 to +14)
   TIMEZONE_OFFSETS: Array.from({ length: 27 }, (_, i) => {

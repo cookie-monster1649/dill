@@ -8,16 +8,15 @@
         "thu",
         "fri"
       ],
-      "time": "08:00",
+      "time": "22:00",
       "members": [
         "U09516WPPQS",
-        "USLACKBOT"
+        "USLACKBOT",
+        "U09501PF30V"
       ],
       "tz": "Etc/GMT-10",
       "timeout": null,
       "frequency": "weekly",
-      "postWeeklySummary": false,
-      "summaryOnlyOnMondays": false,
       "show_full_cycle": true,
       "startDate": "2025-07-13T09:06:39.564Z"
     }

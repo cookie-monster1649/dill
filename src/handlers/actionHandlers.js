@@ -1,0 +1,515 @@
+/**
+ * Action handlers for Slack interactions.
+ * 
+ * This module contains all the action handlers for Slack button clicks,
+ * modal submissions, and other interactive elements.
+ */
+
+const { slackApiCall } = require('../utils/slackHelpers');
+const { handleUserSkip, handleFutureSkip } = require('../utils/rotationHelpers');
+
+/**
+ * Action handler class for managing all Slack action responses.
+ */
+class ActionHandlers {
+  /**
+   * Creates a new ActionHandlers instance.
+   * 
+   * @param {DillBot} bot - The main bot instance
+   */
+  constructor(bot) {
+    this.bot = bot;
+  }
+
+  /**
+   * Handles the 'Create New' button action.
+   */
+  async handleCreateNewAction({ ack, body, client }) {
+    await ack();
+    try {
+      const channel = body.view.private_metadata;
+      
+      const timeoutPromise = new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('TIMEOUT')), 1500);
+      });
+      
+      const viewPromise = Promise.resolve(
+        this.bot.buildNewRotationView(channel)
+      );
+      const view = await Promise.race([viewPromise, timeoutPromise]);
+      
+      await client.views.push({
+        trigger_id: body.trigger_id,
+        view
+      });
+    } catch (error) {
+      if (error.message === 'TIMEOUT') {
+        console.warn('[WARN] Building create view timed out.');
+      } else if (error.code === 'slack_webapi_platform_error' && error.data?.error === 'expired_trigger_id') {
+        console.warn('[WARN] Trigger ID expired while building create view.');
+      } else {
+        console.error('[ERROR] Failed to open create rotation view:', error);
+      }
+    }
+  }
+
+  /**
+   * Handles the 'Edit Rotation' button action.
+   */
+  async handleEditRotationAction({ ack, body, client }) {
+    await ack();
+    try {
+      const channel = body.view.private_metadata;
+      const rotationName = body.actions[0].value;
+      
+      const timeoutPromise = new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('TIMEOUT')), 1500);
+      });
+      
+      const viewPromise = Promise.resolve(
+        this.bot.buildNewRotationView(channel, rotationName)
+      );
+      const view = await Promise.race([viewPromise, timeoutPromise]);
+      
+      await client.views.push({
+        trigger_id: body.trigger_id,
+        view
+      });
+    } catch (error) {
+      if (error.message === 'TIMEOUT') {
+        console.warn('[WARN] Building edit view timed out.');
+      } else if (error.code === 'slack_webapi_platform_error' && error.data?.error === 'expired_trigger_id') {
+        console.warn('[WARN] Trigger ID expired while building edit view.');
+      } else {
+        console.error('[ERROR] Failed to open edit rotation view:', error);
+      }
+    }
+  }
+
+  /**
+   * Handles the 'Delete Rotation Start' button action.
+   */
+  async handleDeleteStartAction({ ack, body, client }) {
+    await ack();
+    try {
+      const channel = body.view.private_metadata;
+      const rotationName = body.actions[0].value;
+      
+      await client.views.push({
+        trigger_id: body.trigger_id,
+        view: {
+          type: 'modal',
+          callback_id: 'delete_rotation_confirm',
+          private_metadata: JSON.stringify({ channel, name: rotationName }),
+          title: { type: 'plain_text', text: 'Confirm Deletion' },
+          submit: { type: 'plain_text', text: 'Delete' },
+          close: { type: 'plain_text', text: 'Cancel' },
+          blocks: [{
+            type: 'section',
+            text: { type: 'mrkdwn', text: `Are you sure you want to delete the *${rotationName}* rotation?\n\nThis action cannot be undone.` }
+          }]
+        }
+      });
+    } catch (error) {
+      if (error.code === 'slack_webapi_platform_error' && error.data?.error === 'expired_trigger_id') {
+        console.warn('[WARN] Trigger ID expired while opening delete confirmation.');
+      } else {
+        console.error('[ERROR] Failed to open delete confirmation view:', error);
+      }
+    }
+  }
+
+  /**
+   * Handles the 'Accept' button action.
+   */
+  async handleAcceptAction({ ack, body, client }) {
+    await ack();
+
+    const channelId = body.channel.id;
+    const messageTs = body.message.ts;
+    const responder = body.user.id;
+    
+    // Track acceptance event
+    this.bot.analyticsService.trackEvent('pick_accepted', { channelId, responder, messageTs });
+  
+    const pickState = this.bot.timeoutService.getPickData(channelId, messageTs);
+    if (!pickState) return;
+    
+    const { name, user } = pickState;
+    const dateString = new Date().toLocaleDateString('en-US', { 
+      weekday: 'long', 
+      month: 'long', 
+      day: 'numeric' 
+    });
+  
+    // Clean up the state so the buttons can't be used again
+    this.bot.timeoutService.removePickTimeout(channelId, messageTs);
+  
+    const newText = `*${name}*: <@${user}>\n*Date*: ${dateString}\n*Status*: Accepted ✅`;
+    await client.chat.update({
+      channel: channelId,
+      ts: messageTs,
+      text: `Rotation ${name} accepted.`,
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: newText } }]
+    });
+  }
+
+  /**
+   * Handles the 'Skip' button action.
+   */
+  async handleSkipAction({ ack, body, client }) {
+    await ack();
+    
+    const channelId = body.channel.id;
+    const messageTs = body.message.ts;
+    const responder = body.user.id;
+    
+    // Track skip event
+    this.bot.analyticsService.trackEvent('pick_skipped', { channelId, responder, messageTs });
+  
+    const pickState = this.bot.timeoutService.getPickData(channelId, messageTs);
+    if (!pickState) return;
+    
+    const { name, user: skippedUser } = pickState;
+    const cfg = this.bot.configStore.getItem(channelId, name) || {};
+
+    // Get the next person using the skip handler
+    const nextTurn = handleUserSkip(this.bot.queueStore, channelId, name, skippedUser, cfg);
+
+    // Post the skip reason in a thread
+    await client.chat.postMessage({
+      channel: channelId,
+      thread_ts: messageTs,
+      text: `*${name}*: <@${responder}> skipped <@${skippedUser}>. Moving to the next person.`
+    });
+
+    // Update the original message for the new user
+    const dateString = new Date().toLocaleDateString('en-US', { 
+      weekday: 'long', 
+      month: 'long', 
+      day: 'numeric' 
+    });
+    const newPickText = `*${name}*: <@${nextTurn.user}>!\n*Date*: ${dateString}`;
+    
+    await client.chat.update({
+      channel: channelId,
+      ts: messageTs,
+      text: `A new rotation pick for ${name}`,
+      blocks: [
+        { type: 'section', text: { type: 'mrkdwn', text: newPickText } },
+        { type: 'actions', block_id: `dill_confirm::${name}`, elements: [
+          { type: 'button', text: { type: 'plain_text', text: 'Accept' }, style: 'primary', action_id: 'accept' },
+          { type: 'button', text: { type: 'plain_text', text: 'Skip' }, style: 'danger', action_id: 'skip' }
+        ]}
+      ]
+    });
+
+    // Update the state store to point this message to the new user
+    this.bot.timeoutService.setTimeoutForPick(
+      channelId, 
+      messageTs, 
+      { name, user: nextTurn.user }, 
+      cfg.timeout
+    );
+  }
+
+  /**
+   * Handles the 'Future Skip' button action.
+   */
+  async handleFutureSkipAction({ ack, body, client }) {
+    await ack();
+    try {
+      let parsedValue;
+      try {
+        parsedValue = JSON.parse(body.actions[0].value);
+      } catch (parseError) {
+        console.error('[ERROR] Failed to parse future_skip action value:', parseError);
+        return;
+      }
+      
+      const { channel, name, index } = parsedValue;
+      const cfg = this.bot.configStore.getItem(channel, name) || {};
+      
+      // Handle the future skip
+      handleFutureSkip(this.bot.queueStore, channel, name, index, cfg);
+      
+      // Try to update the modal view
+      try {
+        const timeoutPromise = new Promise((_, reject) => {
+          setTimeout(() => reject(new Error('TIMEOUT')), 2000);
+        });
+        
+        const blocksPromise = this.bot.buildRotationsViewBlocks(channel);
+        const newBlocks = await Promise.race([blocksPromise, timeoutPromise]);
+        
+        // Add a small delay to reduce concurrent update conflicts
+        await new Promise(resolve => setTimeout(resolve, 100));
+        
+        // Try to update the view, with a retry for hash conflicts
+        let retryCount = 0;
+        const maxRetries = 2;
+        
+        while (retryCount <= maxRetries) {
+          try {
+            await client.views.update({
+              view_id: body.view.id,
+              hash: body.view.hash,
+              view: {
+                type: 'modal',
+                callback_id: 'dill_select',
+                private_metadata: channel,
+                title: { type: 'plain_text', text: 'Dill Rotations' },
+                close: { type: 'plain_text', text: 'Close' },
+                blocks: newBlocks
+              }
+            });
+            break; // Success, exit the retry loop
+          } catch (updateError) {
+            if (updateError.code === 'slack_webapi_platform_error' && 
+                updateError.data?.error === 'hash_conflict' && 
+                retryCount < maxRetries) {
+              retryCount++;
+              console.warn(`[WARN] Hash conflict on attempt ${retryCount}, retrying...`);
+              await new Promise(resolve => setTimeout(resolve, 200 * retryCount));
+              if (updateError.data?.view?.hash) {
+                body.view.hash = updateError.data.view.hash;
+              }
+            } else {
+              throw updateError;
+            }
+          }
+        }
+      } catch (viewError) {
+        if (viewError.message === 'TIMEOUT') {
+          console.warn('[WARN] Building rotation blocks timed out during skip.');
+        } else if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'not_found') {
+          console.warn('[WARN] Could not update modal view - it may have been closed.');
+        } else if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'hash_conflict') {
+          console.warn('[WARN] Hash conflict when updating modal view - view may have been modified by user.');
+        } else {
+          console.error('[ERROR] Failed to update modal view:', viewError);
+        }
+      }
+    } catch (error) {
+      console.error('[ERROR] Handling future_skip action:', error);
+      // Send a user-friendly error message
+      try {
+        let parsedValue;
+        try {
+          parsedValue = JSON.parse(body.actions[0].value);
+        } catch (parseError) {
+          console.error('[ERROR] Failed to parse action value for fallback message:', parseError);
+          return;
+        }
+        await client.chat.postEphemeral({
+          channel: parsedValue.channel,
+          user: body.user.id,
+          text: '❌ Sorry, there was an error processing your skip request. Please try again.'
+        });
+      } catch (fallbackError) {
+        console.error('[ERROR] Could not send fallback error message:', fallbackError);
+      }
+    }
+  }
+
+  /**
+   * Handles view submission for the main selection modal.
+   */
+  async handleViewSubmission({ ack }) {
+    await ack();
+  }
+
+  /**
+   * Handles rotation form submission (create/edit).
+   */
+  async handleRotationFormSubmission({ ack, body, view, client }) {
+    const v = view.state.values;
+    let parsedMetadata;
+    
+    try {
+      parsedMetadata = JSON.parse(view.private_metadata);
+    } catch (parseError) {
+      console.error('[ERROR] Failed to parse view private_metadata:', parseError);
+      return ack({
+        response_action: 'errors',
+        errors: { name_block: 'Invalid configuration. Please try again.' }
+      });
+    }
+    
+    const { channel, editingName } = parsedMetadata;
+
+    // Validate rotation name
+    const newName = v.name_block.name_input.value.trim();
+    if (!newName) {
+      return ack({
+        response_action: 'errors',
+        errors: { name_block: 'Rotation name cannot be empty.' }
+      });
+    }
+    
+    if (newName.length > 50) {
+      return ack({
+        response_action: 'errors',
+        errors: { name_block: 'Rotation name must be 50 characters or less.' }
+      });
+    }
+    
+    if (!/^[a-zA-Z0-9\s\-_]+$/.test(newName)) {
+      return ack({
+        response_action: 'errors',
+        errors: { name_block: 'Rotation name can only contain letters, numbers, spaces, hyphens, and underscores.' }
+      });
+    }
+
+    // Extract form values
+    const newMembers = v.member_block.members_select.selected_users || [];
+    const days = v.schedule_days.days_select.selected_options?.map(o => o.value) || [];
+    const time = v.schedule_time.time_input.selected_time;
+    const frequency = v.frequency_block.frequency_select.selected_option?.value || 'weekly';
+    const tzValue = v.schedule_tz.tz_select.selected_option?.value || 'Etc/GMT+0';
+    const timeoutValue = v.timeout_block.timeout_input.value;
+    
+    let timeout = null;
+    if (timeoutValue && !isNaN(parseInt(timeoutValue))) {
+      const parsedTimeout = parseInt(timeoutValue);
+      if (parsedTimeout >= this.bot.config.MIN_TIMEOUT_MINUTES && 
+          parsedTimeout <= this.bot.config.MAX_TIMEOUT_MINUTES) {
+        timeout = parsedTimeout;
+      }
+    }
+    
+    const displayOpts = v.display_options_block.display_options_select.selected_options.map(o => o.value);
+
+    await ack();
+    
+    const oldCfg = this.bot.configStore.getItem(channel, editingName);
+    const oldMembers = oldCfg?.members || [];
+    
+    const newConfig = {
+      days, 
+      time, 
+      members: newMembers,
+      tz: tzValue, 
+      timeout, 
+      frequency,
+      show_full_cycle: displayOpts.includes('show_full_cycle'),
+      startDate: oldCfg?.startDate || new Date().toISOString()
+    };
+
+    this.bot.configStore.setItem(channel, newName, newConfig);
+    
+    if (editingName) {
+      if (editingName !== newName) {
+        this.bot.configStore.deleteItem(channel, editingName);
+        this.bot.queueStore.deleteItem(channel, editingName);
+      }
+
+      const membersAdded = newMembers.filter(m => !oldMembers.includes(m));
+      const membersRemoved = oldMembers.filter(m => !newMembers.includes(m));
+      
+      let schedule = this.bot.getRotationSchedule(channel, newName, oldMembers);
+      schedule = schedule.map(cycle => cycle.filter(turn => !membersRemoved.includes(turn.user)));
+
+      if (membersAdded.length > 0) {
+        const { generateShuffledCycle } = require('../utils/rotationHelpers');
+        const newTurns = membersAdded.map(user => ({ user, isDeferred: false }));
+        schedule[0].push(...newTurns);
+      }
+      
+      this.bot.queueStore.setItem(channel, newName, schedule);
+    } else {
+      const { generateShuffledCycle } = require('../utils/rotationHelpers');
+      const schedule = [
+        generateShuffledCycle(newMembers),
+        generateShuffledCycle(newMembers),
+        generateShuffledCycle(newMembers)
+      ];
+      this.bot.queueStore.setItem(channel, newName, schedule);
+    }
+
+    this.bot.configStore.save();
+    this.bot.queueStore.save();
+    
+    this.bot.scheduleAll();
+
+    // Update the modal view
+    const newBlocks = await this.bot.buildRotationsViewBlocks(channel);
+    try {
+      await client.views.update({
+        view_id: body.view.root_view_id,
+        view: {
+          type: 'modal',
+          callback_id: 'dill_select',
+          private_metadata: channel,
+          title: { type: 'plain_text', text: 'Dill Rotations' },
+          close: { type: 'plain_text', text: 'Close' },
+          blocks: newBlocks
+        }
+      });
+    } catch (viewError) {
+      if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'not_found') {
+        console.warn('[WARN] Could not update modal view after rotation creation - it may have been closed.');
+      } else if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'hash_conflict') {
+        console.warn('[WARN] Hash conflict when updating modal view after rotation creation - view may have been modified by user.');
+      } else {
+        console.error("[ERROR] Couldn't update view:", viewError.data?.error || viewError.message);
+      }
+    }
+  }
+
+  /**
+   * Handles delete confirmation submission.
+   */
+  async handleDeleteConfirmation({ ack, view, client, body }) {
+    let parsedMetadata;
+    try {
+      parsedMetadata = JSON.parse(view.private_metadata);
+    } catch (parseError) {
+      console.error('[ERROR] Failed to parse delete confirmation metadata:', parseError);
+      return ack({
+        response_action: 'errors',
+        errors: { name_block: 'Invalid configuration. Please try again.' }
+      });
+    }
+    
+    const { channel, name } = parsedMetadata;
+    const rootViewId = body.view.root_view_id;
+
+    await ack();
+
+    // Delete the rotation
+    this.bot.configStore.deleteItem(channel, name);
+    this.bot.queueStore.deleteItem(channel, name);
+    this.bot.configStore.save();
+    this.bot.queueStore.save();
+
+    // Stop the scheduled job
+    this.bot.schedulerService.stopJob(channel, name);
+
+    // Update the original overview modal
+    try {
+      const newBlocks = await this.bot.buildRotationsViewBlocks(channel);
+      await client.views.update({
+        view_id: rootViewId,
+        view: {
+          type: 'modal',
+          callback_id: 'dill_select',
+          private_metadata: channel,
+          title: { type: 'plain_text', text: 'Dill Rotations' },
+          close: { type: 'plain_text', text: 'Close' },
+          blocks: newBlocks
+        }
+      });
+    } catch (viewError) {
+      if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'not_found') {
+        console.warn('[WARN] Could not update modal view after rotation deletion - it may have been closed.');
+      } else if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'hash_conflict') {
+        console.warn('[WARN] Hash conflict when updating modal view after rotation deletion - view may have been modified by user.');
+      } else {
+        console.error("[ERROR] Couldn't update view after deletion:", viewError.data?.error || viewError.message);
+      }
+    }
+  }
+}
+
+module.exports = ActionHandlers; 
