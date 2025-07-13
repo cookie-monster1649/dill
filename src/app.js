@@ -273,13 +273,24 @@ class DillBot {
 
     const cfg = this.configStore.getItem(channel, rotationName);
     if (cfg) {
-      console.log(`[INFO] Manual trigger: Starting rotation "${rotationName}" in channel ${channel}`);
-      await client.chat.postEphemeral({
-        channel, 
-        user: body.user_id, 
-        text: `Manually starting rotation *${rotationName}*...`
-      });
-      return this.startPick(channel, rotationName);
+      // Determine if today is a scheduled day
+      const today = new Date();
+      const weekdayMap = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+      const todayDay = weekdayMap[today.getDay()];
+      if (!cfg.days.includes(todayDay)) {
+        await client.chat.postEphemeral({
+          channel,
+          user: body.user_id,
+          text: `:warning: You are manually triggering a pick on a non-scheduled day (*${todayDay}*). The queue will advance and the next pick will be for the next scheduled day. If this was not intended, consider waiting until a scheduled day.`
+        });
+      } else {
+        await client.chat.postEphemeral({
+          channel, 
+          user: body.user_id, 
+          text: `Manually starting rotation *${rotationName}*...`
+        });
+      }
+      return this.startPick(channel, rotationName, today);
     } else {
       return client.chat.postEphemeral({
         channel, 
@@ -476,13 +487,33 @@ class DillBot {
   /**
    * Starts a rotation pick.
    */
-  async startPick(channel, name) {
+  async startPick(channel, name, pickDateOverride = null) {
     const cfg = this.configStore.getItem(channel, name);
     const turn = getNextUser(this.queueStore, channel, name, cfg);
 
     if (!turn) return; // No users in the rotation.
 
-    const blocks = buildPickBlocks(name, turn.user);
+    // Use the provided pickDateOverride or default to now
+    const pickDate = pickDateOverride || new Date();
+    const dateString = pickDate.toLocaleDateString('en-US', { 
+      weekday: 'long', 
+      month: 'long', 
+      day: 'numeric' 
+    });
+    const blocks = [
+      { 
+        type: 'section', 
+        text: { type: 'mrkdwn', text: `*${name}*: It's your turn, <@${turn.user}>!\n*Date*: ${dateString}` }
+      },
+      { 
+        type: 'actions', 
+        block_id: `dill_confirm::${name}`, 
+        elements: [
+          { type: 'button', text: { type: 'plain_text', text: 'Accept' }, style: 'primary', action_id: 'accept' },
+          { type: 'button', text: { type: 'plain_text', text: 'Skip' }, style: 'danger', action_id: 'skip' }
+        ]
+      }
+    ];
 
     try {
       await slackApiCall(this.app.client.conversations.join, { channel });
