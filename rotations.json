@@ -3,43 +3,43 @@
     "Sweep": [
       [
         {
-          "user": "U09501PF30V",
+          "user": "USLACKBOT",
           "isDeferred": false
         },
         {
-          "user": "U09516WPPQS",
+          "user": "U09501PF30V",
           "isDeferred": false
         }
       ],
       [
         {
           "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
           "isDeferred": true
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
         }
       ],
       [
         {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
           "user": "USLACKBOT",
           "isDeferred": false
         },
         {
           "user": "U09501PF30V",
-          "isDeferred": false
-        },
-        {
-          "user": "U09516WPPQS",
           "isDeferred": false
         }
       ]

@@ -94,7 +94,7 @@ The bot is controlled through a primary slash command, `/dill`, with several sub
     
 -   Optional Timeouts: You can set an optional timeout (in minutes). If a user doesn't respond in time, they are automatically skipped. If left blank, the bot will wait indefinitely.
     
--   Optional Weekly Summaries: For enhanced visibility, you can configure each rotation to proactively post a summary of the upcoming week's schedule, either on Mondays or on every day the rotation runs. When this runs, this displays a list of the next 5 picks as a post to the channel. 
+ 
 
 -   Central Skip function: For scheduling ahead of time, the 'Skip' function can be manually triggered for any pick within any cycle from within the Central Management Modal, putting them to the back of that cycle's queue.
 
@@ -107,7 +107,7 @@ Follow these steps to get the dill Bot running in your Slack workspace.
 
 #### 1\. Prerequisites
 
--   [Node.js](https://nodejs.org/) (v14 or higher)
+-   [Node.js](https://nodejs.org/) (v20.14.0 or higher)
     
 -   A Slack App with Socket Mode enabled and the required permissions/scopes.
     
@@ -154,11 +154,67 @@ Bash
 npm start
 ```
 
-If successful, you will see the message "⚡️ Dill Bot running!" in your console. You can now invite the bot to a channel in Slack and start using the `/dill` command.
+If successful, you will see the message "⚡️ Dill Bot is running!" in your console. You can now invite the bot to a channel in Slack and start using the `/dill` command.
 
 #### 6\. Add the Bot
 Private channels: 
 - Invite the bot to a channel (`/invite @dillbot`) so you can start using the `/dill` command.
 
 Public channels: 
-- Simply run the `/dill` command to get started. 
+- Simply run the `/dill` command to get started.
+
+## 🏗️ Code Architecture
+
+This bot has been refactored into a modular architecture for better maintainability and readability. For detailed information about the code structure and how to work with it, see [README_MODULAR.md](README_MODULAR.md).
+
+### Quick Overview
+- **Entry Point**: `src/index.js` - Simple startup file
+- **Main App**: `src/app.js` - Application orchestrator
+- **Services**: `src/services/` - Business logic (analytics, scheduling, timeouts)
+- **Utils**: `src/utils/` - Helper functions (dates, rotations, Slack API)
+- **Stores**: `src/stores/` - Data persistence layer
+- **Handlers**: `src/handlers/` - Slack interaction responses
+
+This modular structure makes the code much more approachable for junior engineers while maintaining all original functionality. 
+
+## Docker
+
+The Dill Bot can be run in a Docker container for easy deployment and scalability.
+
+1. Build the Docker image:
+
+```bash
+docker build -t dill-bot .
+```
+
+2. Run the Docker container:
+
+```bash
+docker run -d --name dill-bot-container dill-bot
+```
+
+3. Check the logs:
+
+```bash
+docker logs dill-bot-container
+```
+
+4. Stop the container:
+
+```bash
+docker stop dill-bot-container
+```
+
+5. Remove the container:
+
+```bash
+docker rm dill-bot-container
+```
+
+6. Remove the image:
+
+```bash
+docker rmi dill-bot
+```
+
+The bot will automatically start when the container is run, and you can access it via the `/dill` command in your Slack workspace. 
