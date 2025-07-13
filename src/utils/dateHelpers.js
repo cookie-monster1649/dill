@@ -61,34 +61,38 @@ function getWeekNumber(date) {
  */
 function getNextOccurrences(config, count) {
   const occurrences = [];
-  
-  // Validate required configuration
-  if (!config.days?.length || !config.time || !config.tz) {
-    return occurrences;
-  }
-  
+  if (!config.days?.length || !config.time || !config.tz) return occurrences;
+
   const [hour, minute] = config.time.split(':');
   const daysOfWeek = config.days.map(day => WEEKDAY_MAP[day]);
   const rotationStartDate = new Date(config.startDate);
   const startWeek = getWeekNumber(rotationStartDate);
-  
-  // Calculate frequency interval
-  const frequencyInterval = config.frequency === 'fortnightly' ? 2 : 
-                           config.frequency === 'monthly' ? 4 : 1;
+  const frequencyInterval = config.frequency === 'fortnightly' ? 2 : config.frequency === 'monthly' ? 4 : 1;
 
-  // Start from tomorrow to avoid picking today
   let currentDate = new Date();
-  currentDate.setDate(currentDate.getDate() + 1);
-  currentDate.setSeconds(0, 0); // Reset seconds and milliseconds
+  currentDate.setSeconds(0, 0);
 
+  // Check if today is a valid pick day and time has not passed
+  if (
+    daysOfWeek.includes(currentDate.getDay()) &&
+    (
+      currentDate.getHours() < parseInt(hour) ||
+      (currentDate.getHours() === parseInt(hour) && currentDate.getMinutes() <= parseInt(minute))
+    )
+  ) {
+    const currentWeek = getWeekNumber(currentDate);
+    if ((currentWeek - startWeek) % frequencyInterval === 0) {
+      const occurrenceDate = new Date(currentDate.getTime());
+      occurrenceDate.setHours(parseInt(hour), parseInt(minute));
+      occurrences.push(occurrenceDate);
+    }
+  }
+
+  // Continue with future days
   while (occurrences.length < count) {
     currentDate.setDate(currentDate.getDate() + 1);
-    
-    // Check if this day of the week is in our schedule
     if (daysOfWeek.includes(currentDate.getDay())) {
       const currentWeek = getWeekNumber(currentDate);
-      
-      // Check if this week matches our frequency interval
       if ((currentWeek - startWeek) % frequencyInterval === 0) {
         const occurrenceDate = new Date(currentDate.getTime());
         occurrenceDate.setHours(parseInt(hour), parseInt(minute));
@@ -96,7 +100,7 @@ function getNextOccurrences(config, count) {
       }
     }
   }
-  
+
   return occurrences;
 }
 

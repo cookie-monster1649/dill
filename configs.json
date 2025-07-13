@@ -1,5 +1,21 @@
 {
   "C094XV7L6F5": {
+    "Retro": {
+      "days": [
+        "mon"
+      ],
+      "time": "10:00",
+      "members": [
+        "U09501PF30V",
+        "U09516WPPQS",
+        "USLACKBOT"
+      ],
+      "tz": "Etc/GMT-10",
+      "timeout": 60,
+      "frequency": "fortnightly",
+      "show_full_cycle": false,
+      "startDate": "2025-07-13T12:11:27.277Z"
+    },
     "Sweep": {
       "days": [
         "mon",
@@ -8,33 +24,17 @@
         "thu",
         "fri"
       ],
-      "time": "09:00",
+      "time": "10:00",
       "members": [
         "U09516WPPQS",
-        "USLACKBOT",
-        "U09501PF30V"
-      ],
-      "tz": "Etc/GMT-10",
-      "timeout": null,
-      "frequency": "weekly",
-      "show_full_cycle": true,
-      "startDate": "2025-07-13T09:06:39.564Z"
-    },
-    "Retro": {
-      "days": [
-        "mon"
-      ],
-      "time": "08:00",
-      "members": [
         "U09501PF30V",
-        "U09516WPPQS",
         "USLACKBOT"
       ],
-      "tz": "Etc/GMT+10",
-      "timeout": 60,
-      "frequency": "fortnightly",
+      "tz": "Etc/GMT-10",
+      "timeout": 1,
+      "frequency": "weekly",
       "show_full_cycle": true,
-      "startDate": "2025-07-13T12:11:27.277Z"
+      "startDate": "2025-07-13T22:51:19.749Z"
     }
   }
 }

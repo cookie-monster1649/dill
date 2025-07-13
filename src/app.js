@@ -3,7 +3,7 @@
  * 
  * This is the core application that orchestrates all the services and
  * handles Slack interactions. It's designed to be modular, testable,
- * and easy to understand for junior engineers.
+ * and easy to understand.
  */
 
 require('dotenv').config();
@@ -273,8 +273,29 @@ class DillBot {
 
     const cfg = this.configStore.getItem(channel, rotationName);
     if (cfg) {
-      // Determine if today is a scheduled day
+      // Check if a pick was already accepted for this rotation today
       const today = new Date();
+      const todayISO = today.toISOString().split('T')[0];
+      const events = this.analyticsService.analyticsStore.getItem('events', todayISO) || [];
+      let acceptedToday = false;
+      
+      // Find if a pick for today was accepted for this rotation
+      for (const e of events) {
+        if (e.type === 'pick_accepted' && e.data.channelId === channel && e.data.name === rotationName) {
+          acceptedToday = true;
+          break;
+        }
+      }
+      
+      if (acceptedToday) {
+        return client.chat.postEphemeral({
+          channel,
+          user: body.user_id,
+          text: `:warning: A pick for rotation *${rotationName}* was already accepted today. You cannot trigger another pick for the same rotation on the same day.`
+        });
+      }
+
+      // Determine if today is a scheduled day
       const weekdayMap = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
       const todayDay = weekdayMap[today.getDay()];
       if (!cfg.days.includes(todayDay)) {
@@ -420,29 +441,70 @@ class DillBot {
               Math.min(displayCount, config.MAX_DISPLAY_ITEMS_FULL_CYCLE) : 
               Math.min(displayCount, config.MAX_DISPLAY_ITEMS);
             
-            const occurrences = getNextOccurrences(cfg, maxDisplayCount);
-            const displayQueue = schedule.flat();
-            
+            const analytics = this.analyticsService;
+            const today = new Date();
+            const todayStr = today.toDateString();
+            const todayISO = today.toISOString().split('T')[0];
+            const events = analytics.analyticsStore.getItem('events', todayISO) || [];
+            let acceptedTodayUser = null;
+            let acceptedTodayName = null;
+            let acceptedToday = false;
+            // Find if a pick for today was accepted for this rotation
+            for (const e of events) {
+              if (e.type === 'pick_accepted' && e.data.channelId === channel && e.data.name === name) {
+                acceptedTodayUser = e.data.user;
+                acceptedTodayName = name;
+                acceptedToday = true;
+                break;
+              }
+            }
+            let occurrences = getNextOccurrences(cfg, maxDisplayCount);
+            let displayQueue = schedule.flat();
+            // If today's pick was accepted, show it as the first row, then skip today in occurrences/queue
+            if (acceptedToday && occurrences.length > 0 && displayQueue.length > 0) {
+              // Find the accepted user in the queue (may not be at front if queue advanced)
+              const acceptedUser = acceptedTodayUser;
+              const acceptedDate = occurrences[0];
+              const formattedDate = formatDate(acceptedDate);
+              let userText = `<@${acceptedUser}>`;
+              let statusText = '   :white_check_mark:';
+              blocks.push({
+                type: 'section',
+                text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` }
+                // No accessory: do not show Skip button for accepted pick
+              });
+              // Remove today from occurrences and the accepted user from the queue if present
+              occurrences = occurrences.slice(1);
+              // Only remove the accepted user if they're at the front (queue already advanced)
+              if (displayQueue[0] && displayQueue[0].user === acceptedUser) {
+                displayQueue = displayQueue.slice(1);
+              }
+            }
+            // Now pair the rest as usual
             for (let i = 0; i < maxDisplayCount && i < occurrences.length && i < displayQueue.length; i++) {
               const turn = displayQueue[i];
               const date = occurrences[i];
               const formattedDate = formatDate(date);
-              
               let userText = `<@${turn.user}>`;
               if (turn.isDeferred) userText += ' _(deferred)_';
-              
-              const value = JSON.stringify({ channel, name, user: turn.user, index: i });
+              let statusText = '';
+              // Only show status for today if a pick was scheduled for today, or if a pick for today was accepted
+              const dateStr = date.toDateString();
+              if (dateStr === todayStr) {
+                // If the pick for today was accepted, we already showed it above
+                // If not, skip showing today (already skipped in occurrences above)
+                // (No-op)
+              }
               blocks.push({
                 type: 'section',
-                text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}` },
+                text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` },
                 accessory: {
                   type: 'button',
                   text: { type: 'plain_text', text: 'Skip', emoji: true },
                   action_id: 'future_skip',
-                  value
+                  value: JSON.stringify({ channel, name, user: turn.user, index: i })
                 }
               });
-              
               const currentCycleLength = schedule[0].length;
               if (i === currentCycleLength - 1 && i < maxDisplayCount - 1) {
                 blocks.push({ type: 'divider' });

@@ -129,14 +129,25 @@ class ActionHandlers {
     const messageTs = body.message.ts;
     const responder = body.user.id;
     
-    // Track acceptance event
-    this.bot.analyticsService.trackEvent('pick_accepted', { channelId, responder, messageTs });
-  
+    // Get pick state before tracking event
     const pickState = this.bot.timeoutService.getPickData(channelId, messageTs);
     if (!pickState) return;
-    
     const { name, user } = pickState;
-    const dateString = new Date().toLocaleDateString('en-US', { 
+    const date = new Date();
+    const dateISO = date.toISOString().split('T')[0];
+
+    // Track acceptance event with more context
+    this.bot.analyticsService.trackEvent('pick_accepted', {
+      channelId,
+      responder,
+      messageTs,
+      name, // rotation name
+      user, // picked user
+      date: dateISO, // ISO date for easier querying
+      ...pickState // optionally include all pickState fields for debugging
+    });
+  
+    const dateString = date.toLocaleDateString('en-US', { 
       weekday: 'long', 
       month: 'long', 
       day: 'numeric' 

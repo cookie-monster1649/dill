@@ -16,7 +16,7 @@ module.exports = {
   MIN_TIMEOUT_MINUTES: 1,
   
   // Display settings
-  MAX_DISPLAY_ITEMS: 5,
+  MAX_DISPLAY_ITEMS: 3,
   MAX_DISPLAY_ITEMS_FULL_CYCLE: 20, // When show_full_cycle is enabled
   MAX_ROTATION_NAME_LENGTH: 50,
   
