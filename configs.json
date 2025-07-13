@@ -1,20 +1,5 @@
 {
   "C094XV7L6F5": {
-    "Who's on Retro": {
-      "days": [
-        "tue"
-      ],
-      "time": "23:38",
-      "tz": "Etc/GMT-1",
-      "timeout": null,
-      "frequency": "fortnightly",
-      "postWeeklySummary": false,
-      "summaryOnlyOnMondays": false,
-      "startDate": "2025-07-09T22:46:02.703Z",
-      "members": [
-        "USLACKBOT"
-      ]
-    },
     "Sweep": {
       "days": [
         "mon",
@@ -23,17 +8,35 @@
         "thu",
         "fri"
       ],
-      "time": "23:39",
+      "time": "19:20",
       "tz": "Etc/GMT-1",
       "timeout": null,
       "frequency": "weekly",
       "postWeeklySummary": false,
       "summaryOnlyOnMondays": false,
-      "startDate": "2025-07-09T22:42:50.585Z",
+      "startDate": "2025-07-11T18:19:16.068Z",
       "members": [
         "U09501PF30V",
         "U09516WPPQS",
         "USLACKBOT"
+      ]
+    },
+    "retro": {
+      "days": [
+        "tue"
+      ],
+      "time": "07:00",
+      "tz": "Etc/GMT-1",
+      "timeout": null,
+      "frequency": "fortnightly",
+      "postWeeklySummary": false,
+      "summaryOnlyOnMondays": false,
+      "show_full_cycle": true,
+      "startDate": "2025-07-11T18:32:11.025Z",
+      "members": [
+        "USLACKBOT",
+        "U09501PF30V",
+        "U09516WPPQS"
       ]
     }
   }

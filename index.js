@@ -69,6 +69,28 @@ class NestedStore {
 const configStore = new NestedStore('configs.json');
 const queueStore  = new NestedStore('rotations.json');
 
+// ─── Queue Helpers ─────────────────────────────────────────────────────────────
+function generateShuffledCycle(members) {
+  const queue = [...members];
+  for (let i = queue.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [queue[i], queue[j]] = [queue[j], queue[i]];
+  }
+  return queue.map(user => ({ user, isDeferred: false }));
+}
+
+function getRotationSchedule(channel, name, members) {
+  let schedule = queueStore.getItem(channel, name);
+  // Check if the stored schedule is invalid (not an array of arrays)
+  const isInvalid = !schedule || !Array.isArray(schedule) || (schedule.length > 0 && !Array.isArray(schedule[0]));
+  if (isInvalid) {
+    console.log(`Initializing or migrating schedule structure for ${name} in channel ${channel}`);
+    schedule = [generateShuffledCycle(members), generateShuffledCycle(members), generateShuffledCycle(members)];
+    queueStore.setItem(channel, name, schedule);
+  }
+  return schedule;
+}
+
 // ─── Bolt + Socket Mode setup ─────────────────────────────────────────────────
 const socketReceiver = new SocketModeReceiver({
   appToken: process.env.SLACK_APP_TOKEN,
@@ -76,6 +98,7 @@ const socketReceiver = new SocketModeReceiver({
 });
 const app = new App({
   token: process.env.SLACK_BOT_TOKEN,
+  signingSecret: process.env.SLACK_SIGNING_SECRET,
   receiver: socketReceiver,
   logLevel: LogLevel.DEBUG
 });
@@ -106,20 +129,23 @@ const activeMessages = {};
 // ─── Build "New Rotation" view ─────────────────────────────────────────────────
 function buildNewRotationView(channel, preName = '') {
   const existingConfig = preName ? configStore.getItem(channel, preName) : null;
-  const existingQueue = preName ? queueStore.getItem(channel, preName) : null;
+  const members = (existingConfig || {}).members || [];
+  
+  const dayOptions = [
+    {text:{type:'plain_text',text:'Mon'},value:'mon'},
+    {text:{type:'plain_text',text:'Tue'},value:'tue'},
+    {text:{type:'plain_text',text:'Wed'},value:'wed'},
+    {text:{type:'plain_text',text:'Thu'},value:'thu'},
+    {text:{type:'plain_text',text:'Fri'},value:'fri'},
+    {text:{type:'plain_text',text:'Sat'},value:'sat'},
+    {text:{type:'plain_text',text:'Sun'},value:'sun'}
+  ];
 
-  let initialTimezoneOption;
-  if (existingConfig && existingConfig.tz) {
-      initialTimezoneOption = TIMEZONE_OPTIONS.find(opt => opt.value === existingConfig.tz);
-  }
-
-  const initialSummaryOptions = [];
-  if (existingConfig?.postWeeklySummary) {
-    initialSummaryOptions.push({ text: { type: 'plain_text', text: 'Post a weekly schedule summary' }, value: 'postWeeklySummary' });
-  }
-  if (existingConfig?.summaryOnlyOnMondays) {
-    initialSummaryOptions.push({ text: { type: 'plain_text', text: 'Only post the summary on Mondays' }, value: 'summaryOnlyOnMondays' });
-  }
+  const summaryAndDisplayOptions = [
+    { text: { type: 'plain_text', text: 'Post a weekly schedule summary' }, value: 'postWeeklySummary' },
+    { text: { type: 'plain_text', text: 'Only post the summary on Mondays' }, value: 'summaryOnlyOnMondays' },
+    { text: { type: 'plain_text', text: 'Show full current and next cycle in overview' }, value: 'show_full_cycle' }
+  ];
 
   const frequencyOptions = [
       { text: { type: 'plain_text', text: 'Weekly' }, value: 'weekly' },
@@ -127,14 +153,25 @@ function buildNewRotationView(channel, preName = '') {
       { text: { type: 'plain_text', text: 'Monthly (every 4 weeks)' }, value: 'monthly' }
   ];
 
-  let initialFrequencyOption;
-  if (existingConfig && existingConfig.frequency) {
-    initialFrequencyOption = frequencyOptions.find(opt => opt.value === existingConfig.frequency);
+  let initialDayOptions;
+  if (existingConfig?.days) {
+    initialDayOptions = dayOptions.filter(opt => existingConfig.days.includes(opt.value));
   }
+
+  const initialSummaryAndDisplayOptions = [];
+  if (existingConfig?.postWeeklySummary) initialSummaryAndDisplayOptions.push(summaryAndDisplayOptions[0]);
+  if (existingConfig?.summaryOnlyOnMondays) initialSummaryAndDisplayOptions.push(summaryAndDisplayOptions[1]);
+  if (existingConfig?.show_full_cycle) initialSummaryAndDisplayOptions.push(summaryAndDisplayOptions[2]);
+
+  let initialFrequencyOption;
+  if (existingConfig?.frequency) initialFrequencyOption = frequencyOptions.find(opt => opt.value === existingConfig.frequency);
+
+  let initialTimezoneOption;
+  if (existingConfig && existingConfig.tz) initialTimezoneOption = TIMEZONE_OPTIONS.find(opt => opt.value === existingConfig.tz);
   
   return {
     type: 'modal',
-    callback_id: 'cucumber_new',
+    callback_id: 'dill_new',
     private_metadata: JSON.stringify({ channel, editingName: preName }),
     title: { type:'plain_text', text: preName ? 'Edit Rotation' : 'New Rotation' },
     close: { type:'plain_text', text:'Cancel' },
@@ -144,7 +181,7 @@ function buildNewRotationView(channel, preName = '') {
         element:{type:'plain_text_input',action_id:'name_input',initial_value:preName} },
       { type:'input', block_id:'member_block', label:{type:'plain_text',text:'Members'},
         element:{type:'multi_users_select',action_id:'members_select',
-          ...(existingQueue && existingQueue.length > 0 ? { initial_users: existingQueue } : {})
+          ...(members.length > 0 ? { initial_users: members } : {})
         } },
       { type: 'divider' },
       { type: 'header', text: { type: 'plain_text', text: 'Schedule' } },
@@ -156,24 +193,13 @@ function buildNewRotationView(channel, preName = '') {
         } },
       { type:'input', block_id:'schedule_days', label:{type:'plain_text',text:'On'},
         element:{type:'multi_static_select',action_id:'days_select',
-          ...(existingConfig && existingConfig.days ? { initial_options: existingConfig.days.map(day => ({
-            text: {type:'plain_text',text:day.charAt(0).toUpperCase() + day.slice(1)},
-            value: day
-          })) } : {}),
-          options:[
-            {text:{type:'plain_text',text:'Mon'},value:'mon'},
-            {text:{type:'plain_text',text:'Tue'},value:'tue'},
-            {text:{type:'plain_text',text:'Wed'},value:'wed'},
-            {text:{type:'plain_text',text:'Thu'},value:'thu'},
-            {text:{type:'plain_text',text:'Fri'},value:'fri'},
-            {text:{type:'plain_text',text:'Sat'},value:'sat'},
-            {text:{type:'plain_text',text:'Sun'},value:'sun'}
-          ]
+          ...(initialDayOptions && { initial_options: initialDayOptions }),
+          options: dayOptions
         } },
       { type:'input', block_id:'schedule_time', label:{type:'plain_text',text:'At (Time)'},
-        element:{type:'plain_text_input',action_id:'time_input',
-          placeholder:{type:'plain_text',text:'e.g., 09:30 or 23:00'},
-          ...(existingConfig && existingConfig.time ? { initial_value: existingConfig.time } : {})
+        element:{type:'timepicker',action_id:'time_input',
+          placeholder:{type:'plain_text',text:'Select time'},
+          ...(existingConfig && existingConfig.time ? { initial_time: existingConfig.time } : {})
         } },
       { type:'input', block_id:'schedule_tz', label:{type:'plain_text',text:'In (Timezone)'},
         element:{type:'static_select', action_id:'tz_select',
@@ -188,13 +214,10 @@ function buildNewRotationView(channel, preName = '') {
           ...(existingConfig && existingConfig.timeout ? { initial_value: existingConfig.timeout.toString() } : {})
         } },
       { type: 'divider' },
-      { type: 'input', optional: true, block_id: 'summary_options_block', label: {type: 'plain_text', text: 'Weekly Summary Options'},
+      { type: 'input', optional: true, block_id: 'summary_options_block', label: {type: 'plain_text', text: 'Weekly Summary & Display Options'},
         element: { type: 'checkboxes', action_id: 'summary_options_select',
-          ...(initialSummaryOptions.length > 0 && { initial_options: initialSummaryOptions }),
-          options: [
-            { text: { type: 'plain_text', text: 'Post a weekly schedule summary' }, value: 'postWeeklySummary' },
-            { text: { type: 'plain_text', text: 'Only post the summary on Mondays' }, value: 'summaryOnlyOnMondays' }
-          ]
+          ...(initialSummaryAndDisplayOptions.length > 0 && { initial_options: initialSummaryAndDisplayOptions }),
+          options: summaryAndDisplayOptions
         }
       }
     ]
@@ -213,51 +236,93 @@ async function buildRotationsViewBlocks(channel) {
 
   if (hasRotations) {
     blocks.push({ type: 'header', text: { type: 'plain_text', text: 'Existing rotations' } });
+    blocks.push({ type: 'context', elements: [{type: 'mrkdwn', text: '_The order/date may change with Skips or Declines._'}]})
 
     for (const name of rotations) {
       const cfg = configStore.getItem(channel, name);
       if (typeof cfg !== 'object' || cfg === null || !Array.isArray(cfg.days)) continue;
-
-      const queue = queueStore.getItem(channel, name) || [];
-      let scheduleText = '_Rotation is missing a schedule (days, time, or timezone)._';
       
-      if (cfg.days && cfg.days.length > 0 && cfg.time && cfg.tz && queue.length > 0) {
+      const members = cfg.members || [];
+      const schedule = getRotationSchedule(channel, name, members);
+      
+      const displayCount = cfg.show_full_cycle ? schedule[0].length + (schedule[1] || []).length : 5;
+
+      blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `*${name}*` } });
+
+      if (cfg.days && cfg.days.length > 0 && cfg.time && cfg.tz && members.length > 0) {
         try {
-          const scheduleLines = getNextOccurrences(cfg, 5).map((date, i) => {
-            const user = queue[i % queue.length];
+          const occurrences = getNextOccurrences(cfg, displayCount);
+          const displayQueue = schedule.flat();
+          
+          for (let i = 0; i < displayCount; i++) {
+            if (i >= occurrences.length || i >= displayQueue.length) break;
+
+            const turn = displayQueue[i];
+            const date = occurrences[i];
             const formattedDate = formatDateObject(date);
-            return `• ${formattedDate}: <@${user}>`;
-          });
-          scheduleText = scheduleLines.join('\n');
+            
+            let userText = `<@${turn.user}>`;
+            if (turn.isDeferred) {
+              userText += ' _(deferred)_';
+            }
+            
+            const value = JSON.stringify({ channel, name, user: turn.user, index: i });
+
+            blocks.push({
+              type: 'section',
+              text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}` },
+              accessory: {
+                type: 'button',
+                text: { type: 'plain_text', text: '⏭️', emoji: true },
+                action_id: 'future_skip',
+                value
+              }
+            });
+            
+            const currentCycleLength = schedule[0].length;
+            if (i === currentCycleLength - 1 && i < displayCount - 1) {
+              blocks.push({ type: 'divider' });
+            }
+          }
         } catch (error) {
           console.error(`Error calculating next dates for "${name}":`, error);
-          scheduleText = '_Could not calculate schedule due to an error._';
+          blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Could not calculate schedule due to an error._' } });
         }
-      } else if (queue.length === 0) {
-        scheduleText = '_This rotation has no members in the queue._';
+      } else if (members.length === 0) {
+        blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_This rotation has no members._' } });
+      } else {
+        blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Rotation is missing a schedule (days, time, or timezone)._' } });
       }
 
-      blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `*${name}*\n${scheduleText}` } });
-      blocks.push({ type: 'actions', elements: [
-        { type: 'button', text: { type: 'plain_text', text: 'Edit' }, action_id: 'edit_rotation', value: name },
-        { type: 'button', text: { type: 'plain_text', text: 'Delete' }, action_id: 'delete_rotation_start', value: name, style: 'danger' }
-      ]});
+      blocks.push({
+        type: 'actions',
+        elements: [
+          { type: 'button', text: { type: 'plain_text', text: 'Edit' }, action_id: 'edit_rotation', value: name },
+          { type: 'button', text: { type: 'plain_text', text: 'Delete' }, action_id: 'delete_rotation_start', value: name, style: 'danger' }
+        ]
+      });
       blocks.push({ type: 'divider' });
     }
   } else {
-    blocks.push({ type: 'section', text: {
-      type: 'mrkdwn',
-      text: "Welcome to Cucumber Rotations! 🥒\n\nThis bot helps you manage on-call shifts and other scheduled hand-offs. There are no rotations set up in this channel yet."
-    }});
+    blocks.push({
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: "Welcome to Dill Rotations! 🥒\n\nThis bot helps you manage on-call shifts and other scheduled hand-offs. There are no rotations set up in this channel yet."
+      }
+    });
   }
 
   blocks.push({ type: 'divider' });
-  blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '*Create a new rotation*' },
+  blocks.push({
+    type: 'section',
+    text: { type: 'mrkdwn', text: '*Create a new rotation*' },
     accessory: { type: 'button', text: { type: 'plain_text', text: 'New Rotation' }, action_id: 'create_new', style: 'primary' }
   });
 
   return blocks;
 }
+
 
 // ─── Open "Select Rotation" modal ──────────────────────────────────────────────
 async function openSelectModal(client, trigger_id, channel) {
@@ -266,9 +331,9 @@ async function openSelectModal(client, trigger_id, channel) {
     trigger_id,
     view: {
       type: 'modal',
-      callback_id: 'cucumber_select',
+      callback_id: 'dill_select',
       private_metadata: channel,
-      title: { type: 'plain_text', text: 'Cucumber Rotations' },
+      title: { type: 'plain_text', text: 'Dill Rotations' },
       submit: { type: 'plain_text', text: 'Done' },
       blocks
     }
@@ -289,25 +354,24 @@ async function openNewRotationModal(client, trigger_id, channel, preName = '') {
 
 // ─── Core pick logic ───────────────────────────────────────────────────────────
 async function startPick(channel, name, client) {
-  let queue = queueStore.getItem(channel, name) || [];
   const cfg = configStore.getItem(channel, name) || {};
   const members = cfg.members || [];
-
-  if (queue.length === 0) {
-    if (members.length > 0) {
-      console.log(`Queue for "${name}" is empty. Repopulating and shuffling.`);
-      queue = [...members];
-      for (let i = queue.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [queue[i], queue[j]] = [queue[j], queue[i]];
-      }
-    } else {
-       return client.chat.postMessage({ channel, text: `Rotation *${name}* is empty and has no members configured.` });
-    }
+  if (members.length === 0) {
+      return client.chat.postMessage({ channel, text: `Rotation *${name}* is empty and has no members configured.` });
   }
 
-  const user = queue.shift();
-  queueStore.setItem(channel, name, queue);
+  let schedule = getRotationSchedule(channel, name, members);
+  if (schedule[0].length === 0) {
+    console.log(`Current cycle for ${name} is empty. Promoting next cycle.`);
+    schedule.shift();
+    if (schedule.length < 2) {
+      schedule.push(generateShuffledCycle(members));
+    }
+  }
+  
+  const turn = schedule[0].shift();
+  const user = turn.user;
+  queueStore.setItem(channel, name, schedule);
 
   const d = new Date();
   const dateString = `${d.toLocaleDateString('en-US', { weekday: 'short' })}, ${d.toLocaleDateString('en-US', { month: 'long' })} ${d.getDate()}`;
@@ -318,7 +382,7 @@ async function startPick(channel, name, client) {
     channel, text: `A new rotation pick for ${name}`,
     blocks: [
       { type: 'section', text: { type: 'mrkdwn', text } },
-      { type: 'actions', block_id: 'cucumber_confirm', elements: [
+      { type: 'actions', block_id: 'dill_confirm', elements: [
           { type: 'button', text: { type: 'plain_text', text: 'Accept' }, style: 'primary', action_id: 'accept', value: JSON.stringify({ name, user, dateString }) },
           { type: 'button', text: { type: 'plain_text', text: 'Decline' }, style: 'danger', action_id: 'decline', value: JSON.stringify({ name, user }) },
           { type: 'button', text: { type: 'plain_text', text: 'Skip' }, action_id: 'skip', value: JSON.stringify({ name, user }) }
@@ -348,9 +412,11 @@ async function handleSkip(channel,name,user,client,byTimeout=false){
     delete activeMessages[key];
   }
   
-  const queue = queueStore.getItem(channel,name)||[];
-  queue.push(user);
-  queueStore.setItem(channel,name,queue);
+  const cfg = configStore.getItem(channel, name) || {};
+  const members = cfg.members || [];
+  let schedule = getRotationSchedule(channel, name, members);
+  schedule[0].push({ user, isDeferred: false });
+  queueStore.setItem(channel,name,schedule);
 
   await startPick(channel,name,client);
 }
@@ -365,9 +431,11 @@ async function handleDecline(channel,name,user,client){
     delete activeMessages[key];
   }
   
-  const queue = queueStore.getItem(channel,name)||[];
-  queue.push(user);
-  queueStore.setItem(channel,name,queue);
+  const cfg = configStore.getItem(channel, name) || {};
+  const members = cfg.members || [];
+  let schedule = getRotationSchedule(channel, name, members);
+  schedule[0].push({ user, isDeferred: false });
+  queueStore.setItem(channel,name,schedule);
 
   await startPick(channel,name,client);
 }
@@ -376,16 +444,20 @@ async function handleDecline(channel,name,user,client){
 async function postWeeklySummary(channel, name) {
   try {
     const cfg = configStore.getItem(channel, name);
-    const queue = queueStore.getItem(channel, name) || [];
-    if (!cfg || queue.length === 0) return;
+    const members = cfg.members || [];
+    if (!cfg || members.length === 0) return;
 
+    const schedule = getRotationSchedule(channel, name, members);
+    const displayQueue = schedule.flat();
+    
     const upcomingPicks = getNextOccurrences(cfg, 7);
     
     const scheduleLines = upcomingPicks.map((pickDate, i) => {
-      const user = queue[i % queue.length];
+      if (i >= displayQueue.length) return null;
+      const turn = displayQueue[i];
       const formattedDate = formatDateObject(pickDate);
-      return `• *${formattedDate}*: <@${user}>`;
-    });
+      return `• *${formattedDate}*: <@${turn.user}>`;
+    }).filter(line => line !== null);
 
     await app.client.chat.postMessage({
       channel,
@@ -401,7 +473,7 @@ async function postWeeklySummary(channel, name) {
 }
 
 // ─── Slash command handler ────────────────────────────────────────────────────
-app.command('/cucumber', async ({ack,body,client,say})=>{
+app.command('/dill', async ({ack,body,client,say})=>{
   await ack();
   try {
     const channel = body.channel_id;
@@ -410,43 +482,41 @@ app.command('/cucumber', async ({ack,body,client,say})=>{
     if (text.toLowerCase().startsWith('shuffle')) {
       const nameToShuffle = text.substring(7).trim();
       if (!nameToShuffle) {
-        return say({ response_type: 'ephemeral', text: 'Please specify which rotation to shuffle. Usage: `/cucumber shuffle [rotation name]`' });
+        return say({ response_type: 'ephemeral', text: 'Please specify which rotation to shuffle. Usage: `/dill shuffle [rotation name]`' });
       }
       const rotations = configStore.get(channel);
-      const rotationName = Object.keys(rotations).find(name => name.toLowerCase() === nameToShuffle.toLowerCase());
+      const rotationName = Object.keys(rotations).find(name => name.trim().toLowerCase() === nameToShuffle.trim().toLowerCase());
 
       if (!rotationName) {
         return say({ response_type: 'ephemeral', text: `Could not find a rotation named *${nameToShuffle}*.` });
       }
-
-      const queue = queueStore.getItem(channel, rotationName) || [];
-      if (queue.length < 2) {
+      
+      const cfg = configStore.getItem(channel, rotationName);
+      const members = cfg.members || [];
+      if (members.length < 2) {
         return say({ response_type: 'in_channel', text: `The *${rotationName}* rotation has too few members to shuffle.` });
       }
-
-      for (let i = queue.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [queue[i], queue[j]] = [queue[j], queue[i]];
-      }
       
-      queueStore.setItem(channel, rotationName, queue);
-      const newOrder = queue.map((u, i) => `${i+1}. <@${u}>`).join('\n');
-      return say({ response_type: 'in_channel', text: `✅ The queue for *${rotationName}* has been shuffled.\n\nNew order:\n${newOrder}` });
+      const newSchedule = [generateShuffledCycle(members), generateShuffledCycle(members), generateShuffledCycle(members)];
+      queueStore.setItem(channel, rotationName, newSchedule);
+      
+      const newOrder = newSchedule[0].map((turn, i) => `${i+1}. <@${turn.user}>`).join('\n');
+      return say({ response_type: 'in_channel', text: `✅ The queue for *${rotationName}* has been shuffled and reset.\n\nNew order:\n${newOrder}` });
     }
 
     if(text==='help'){
       return say({ response_type:'ephemeral', text:
-        '*Cucumber Help*\n'+
-        '• `/cucumber` → Manage rotations\n'+
-        '• `/cucumber [name]` → Manually start a rotation\n' +
-        '• `/cucumber shuffle [name]` → Randomize the order of a rotation queue\n' +
-        '• `/cucumber help` → Show this help message'
+        '*Dill Help*\n'+
+        '• `/dill` → Manage rotations\n'+
+        '• `/dill [name]` → Manually start a rotation\n' +
+        '• `/dill shuffle [name]` → Randomize and reset a rotation queue\n' +
+        '• `/dill help` → Show this help message'
       });
     }
     
     if(text){
       const rotations = configStore.get(channel);
-      const rotationName = Object.keys(rotations).find(name => name.toLowerCase() === text.toLowerCase());
+      const rotationName = Object.keys(rotations).find(name => name.trim().toLowerCase() === text.trim().toLowerCase());
       
       if(rotationName){
         console.log(`Manual trigger: Starting rotation "${rotationName}" in channel ${channel}`);
@@ -458,13 +528,13 @@ app.command('/cucumber', async ({ack,body,client,say})=>{
     }
     await openSelectModal(client,body.trigger_id,channel);
   } catch (error) {
-    console.error("A top-level error occurred in the /cucumber command handler:", error);
+    console.error("A top-level error occurred in the /dill command handler:", error);
   }
 });
 
 // ─── View & Action Handlers ───────────────────────────────────────────────────
 
-app.view('cucumber_select', async ({ ack }) => {
+app.view('dill_select', async ({ ack }) => {
   await ack();
 });
 
@@ -507,15 +577,10 @@ app.action('delete_rotation_start', async ({ ack, body, client }) => {
   } catch (error) { console.error('Error opening delete confirmation modal:', error.data || error); }
 });
 
-app.view('cucumber_new', async ({ack,body,view,client})=>{
+app.view('dill_new', async ({ack,body,view,client})=>{
   const v = view.state.values;
-  const time = v.schedule_time.time_input.value;
+  const time = v.schedule_time.time_input.selected_time;
 
-  if (time && !/^\d{1,2}:\d{2}$/.test(time)) {
-    await ack({ response_action: 'errors', errors: { 'schedule_time': 'Please use HH:MM format (e.g., 09:30 or 23:00).' } });
-    return;
-  }
-  
   await ack();
 
   try {
@@ -534,14 +599,17 @@ app.view('cucumber_new', async ({ack,body,view,client})=>{
     const summaryOpts = v.summary_options_block.summary_options_select.selected_options.map(o => o.value);
     const postWeeklySummary = summaryOpts.includes('postWeeklySummary');
     const summaryOnlyOnMondays = summaryOpts.includes('summaryOnlyOnMondays');
+    const show_full_cycle = summaryOpts.includes('show_full_cycle');
 
     if (editingName && editingName !== name) {
       configStore.deleteItem(channel, editingName);
       queueStore.deleteItem(channel, editingName);
     }
+    
+    const newSchedule = [generateShuffledCycle(members), generateShuffledCycle(members), generateShuffledCycle(members)];
 
-    configStore.setItem(channel,name,{ days, time, tz: tzValue, timeout, frequency, postWeeklySummary, summaryOnlyOnMondays, startDate: new Date().toISOString(), members });
-    queueStore.setItem(channel,name,members);
+    configStore.setItem(channel,name,{ days, time, tz: tzValue, timeout, frequency, postWeeklySummary, summaryOnlyOnMondays, show_full_cycle, startDate: new Date().toISOString(), members });
+    queueStore.setItem(channel,name, newSchedule);
 
     await ensureBotInChannel(client,channel);
     await client.chat.postMessage({
@@ -551,7 +619,7 @@ app.view('cucumber_new', async ({ack,body,view,client})=>{
 
     scheduleAll();
     
-    if (!editingName) { await startPick(channel,name,client); }
+    if (!editingName && members.length > 0) { await startPick(channel,name,client); }
     
     // Refresh the main view
     const newBlocks = await buildRotationsViewBlocks(channel);
@@ -559,15 +627,15 @@ app.view('cucumber_new', async ({ack,body,view,client})=>{
         view_id: body.view.root_view_id,
         view: {
             type: 'modal',
-            callback_id: 'cucumber_select',
+            callback_id: 'dill_select',
             private_metadata: channel,
-            title: { type: 'plain_text', text: 'Cucumber Rotations' },
+            title: { type: 'plain_text', text: 'Dill Rotations' },
             submit: { type: 'plain_text', text: 'Done' },
             blocks: newBlocks
         }
     });
 
-  } catch (error) { console.error('Error handling cucumber_new view submission:', error); }
+  } catch (error) { console.error('Error handling dill_new view submission:', error); }
 });
 
 app.view('delete_rotation_confirm', async ({ ack, view, client, body }) => {
@@ -628,6 +696,86 @@ app.action('skip', async ({ack,body,client})=>{
   await handleSkip(body.channel.id,name,user,client,false);
 });
 
+app.action('future_skip', async ({ ack, body, client }) => {
+  await ack();
+  try {
+    const { channel, name, index } = JSON.parse(body.actions[0].value);
+    
+    const cfg = configStore.getItem(channel, name) || {};
+    const members = cfg.members || [];
+    let schedule = getRotationSchedule(channel, name, members);
+
+    const currentCycle = schedule[0];
+    let skippedTurn;
+    let targetCycleForNormalSkip;
+
+    // Determine if the skip is in the current cycle or a future one
+    if (index < currentCycle.length) {
+        // Skip is in the current cycle
+        const isLastInCurrentCycle = index === currentCycle.length - 1;
+        
+        if (isLastInCurrentCycle) {
+            // --- EDGE CASE ---
+            // Remove the last person from the current cycle
+            skippedTurn = currentCycle.splice(index, 1)[0];
+            
+            // Ensure there is a next cycle to move them to
+            if (schedule.length < 2) {
+                schedule.push(generateShuffledCycle(members));
+            }
+            const nextCycle = schedule[1];
+            
+            // Add the postponed turn to the second position of the NEXT cycle
+            nextCycle.splice(1, 0, { user: skippedTurn.user, isDeferred: false });
+            // Add the make-up deferred turn to the end of the NEXT cycle
+            nextCycle.push({ user: skippedTurn.user, isDeferred: true });
+
+        } else {
+            // --- NORMAL SKIP in current cycle ---
+            skippedTurn = currentCycle.splice(index, 1)[0];
+            currentCycle.push(skippedTurn);
+        }
+
+    } else {
+        // --- NORMAL SKIP in a future cycle ---
+        let cumulativeIndex = currentCycle.length;
+        for (let i = 1; i < schedule.length; i++) {
+            const futureCycle = schedule[i];
+            if (index < cumulativeIndex + futureCycle.length) {
+                const indexInCycle = index - cumulativeIndex;
+                skippedTurn = futureCycle.splice(indexInCycle, 1)[0];
+                targetCycleForNormalSkip = futureCycle;
+                break;
+            }
+            cumulativeIndex += futureCycle.length;
+        }
+        if(targetCycleForNormalSkip && skippedTurn) {
+            targetCycleForNormalSkip.push(skippedTurn);
+        }
+    }
+    
+    // Save the updated schedule and refresh the view
+    queueStore.setItem(channel, name, schedule);
+    
+    const newBlocks = await buildRotationsViewBlocks(channel);
+    await client.views.update({
+      view_id: body.view.id,
+      hash: body.view.hash,
+      view: {
+        type: 'modal',
+        callback_id: 'dill_select',
+        private_metadata: channel,
+        title: { type: 'plain_text', text: 'Dill Rotations' },
+        submit: { type: 'plain_text', text: 'Done' },
+        blocks: newBlocks
+      }
+    });
+
+  } catch (error) {
+    console.error('Error handling future_skip action:', error);
+  }
+});
+
 // ─── Scheduling ────────────────────────────────────────────────────────────────
 const scheduledJobs = new Map();
 
@@ -643,7 +791,7 @@ function getNextOccurrences(cfg, count) {
     const occurrences = [];
     if (!cfg.days || cfg.days.length === 0 || !cfg.time || !cfg.tz) return occurrences;
     
-    const [h, m] = cfg.time.split(':').map(Number);
+    const [h, m] = cfg.time.split(':');
     const days = cfg.days.map(d => WEEKDAY_MAP[d]);
     const rotationStartDate = new Date(cfg.startDate);
     const startWeek = getWeekNumber(rotationStartDate);
@@ -659,7 +807,7 @@ function getNextOccurrences(cfg, count) {
             const currentWeek = getWeekNumber(currentDate);
             if ((currentWeek - startWeek) % frequencyInterval === 0) {
                 const newDate = new Date(currentDate.getTime());
-                newDate.setHours(h, m);
+                newDate.setHours(parseInt(h), parseInt(m));
                 occurrences.push(newDate);
             }
         }
@@ -680,7 +828,7 @@ function scheduleJob(channel, name, cfg) {
 
   if (cfg.days && cfg.days.length > 0 && cfg.time && cfg.tz) {
     try {
-      const [h, m] = cfg.time.split(':').map(Number);
+      const [h, m] = cfg.time.split(':');
       const days = cfg.days.map(d => WEEKDAY_MAP[d]).join(',');
       const cronPattern = `${m} ${h} * * ${days}`;
       const rotationStartDate = new Date(cfg.startDate);
@@ -702,7 +850,7 @@ function scheduleJob(channel, name, cfg) {
 
   if (cfg.postWeeklySummary && cfg.time && cfg.tz) {
     try {
-      const [h, m] = cfg.time.split(':').map(Number);
+      const [h, m] = cfg.time.split(':');
       const summaryDays = cfg.summaryOnlyOnMondays ? '1' : (cfg.days || []).map(d => WEEKDAY_MAP[d]).join(',');
       if (summaryDays) {
         const summaryPattern = `${m} ${h} * * ${summaryDays}`;
@@ -742,6 +890,6 @@ function scheduleAll() {
 // ─── Start app ────────────────────────────────────────────────────────────────
 (async()=>{
   await app.start();
-  console.log('⚡️ Cucumber Bot running!');
+  console.log('⚡️ Dill Bot running!');
   scheduleAll();
 })();

@@ -1,12 +1,100 @@
 {
   "C094XV7L6F5": {
-    "Who's on Retro": [
-      "USLACKBOT"
-    ],
     "Sweep": [
-      "U09501PF30V",
-      "U09516WPPQS",
-      "USLACKBOT"
+      [
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": true
+        }
+      ],
+      [
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        }
+      ]
+    ],
+    "retro": [
+      [
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": true
+        }
+      ],
+      [
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        }
+      ]
     ]
   }
 }
