@@ -411,8 +411,8 @@ class ActionHandlers {
     
     if (editingName) {
       if (editingName !== newName) {
-        this.bot.configStore.deleteItem(channel, editingName);
-        this.bot.queueStore.deleteItem(channel, editingName);
+        // Rename the rotation data instead of deleting it
+        this.bot.renameRotationData(channel, editingName, newName);
       }
 
       const membersAdded = newMembers.filter(m => !oldMembers.includes(m));
@@ -488,14 +488,8 @@ class ActionHandlers {
 
     await ack();
 
-    // Delete the rotation
-    this.bot.configStore.deleteItem(channel, name);
-    this.bot.queueStore.deleteItem(channel, name);
-    this.bot.configStore.save();
-    this.bot.queueStore.save();
-
-    // Stop the scheduled job
-    this.bot.schedulerService.stopJob(channel, name);
+    // Clean up all rotation-related data
+    this.bot.cleanupRotationData(channel, name);
 
     // Update the original overview modal
     try {

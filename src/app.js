@@ -550,6 +550,25 @@ class DillBot {
    * Starts a rotation pick.
    */
   async startPick(channel, name, pickDateOverride = null) {
+    // Check if a pick was already accepted for this rotation today
+    const today = new Date();
+    const todayISO = today.toISOString().split('T')[0];
+    const events = this.analyticsService.analyticsStore.getItem('events', todayISO) || [];
+    let acceptedToday = false;
+    
+    // Find if a pick for today was accepted for this rotation
+    for (const e of events) {
+      if (e.type === 'pick_accepted' && e.data.channelId === channel && e.data.name === name) {
+        acceptedToday = true;
+        break;
+      }
+    }
+    
+    if (acceptedToday) {
+      console.log(`[INFO] Skipping pick for ${name} in ${channel} - pick already accepted today`);
+      return;
+    }
+
     const cfg = this.configStore.getItem(channel, name);
     const turn = getNextUser(this.queueStore, channel, name, cfg);
 
@@ -607,13 +626,51 @@ class DillBot {
    */
   async handlePickTimeout(channelId, messageTs, pick) {
     try {
+      // 1. Post the timeout notice in the thread
       await slackApiCall(this.app.client.chat.postMessage, {
         channel: channelId,
         thread_ts: messageTs,
         text: `*${pick.name}*: <@${pick.user}> did not respond in time. Moving to the next person.`
       });
-      
-      await this.startPick(channelId, pick.name);
+
+      // 2. Advance the queue (get next user)
+      const cfg = this.configStore.getItem(channelId, pick.name) || {};
+      const nextTurn = require('./utils/rotationHelpers').handleUserSkip(
+        this.queueStore,
+        channelId,
+        pick.name,
+        pick.user,
+        cfg
+      );
+
+      // 3. Update the original message for the new user
+      const dateString = new Date().toLocaleDateString('en-US', {
+        weekday: 'long',
+        month: 'long',
+        day: 'numeric'
+      });
+      const newPickText = `*${pick.name}*: <@${nextTurn.user}>!\n*Date*: ${dateString}`;
+
+      await slackApiCall(this.app.client.chat.update, {
+        channel: channelId,
+        ts: messageTs,
+        text: `A new rotation pick for ${pick.name}`,
+        blocks: [
+          { type: 'section', text: { type: 'mrkdwn', text: newPickText } },
+          { type: 'actions', block_id: `dill_confirm::${pick.name}`, elements: [
+            { type: 'button', text: { type: 'plain_text', text: 'Accept' }, style: 'primary', action_id: 'accept' },
+            { type: 'button', text: { type: 'plain_text', text: 'Skip' }, style: 'danger', action_id: 'skip' }
+          ]}
+        ]
+      });
+
+      // 4. Update the state store to point this message to the new user
+      this.timeoutService.setTimeoutForPick(
+        channelId,
+        messageTs,
+        { name: pick.name, user: nextTurn.user },
+        cfg.timeout
+      );
     } catch (error) {
       console.error(`[ERROR] Failed to handle timeout for ${pick.name}:`, error);
     }
@@ -625,6 +682,219 @@ class DillBot {
   getRotationSchedule(channel, name, members) {
     const { getRotationSchedule } = require('./utils/rotationHelpers');
     return getRotationSchedule(this.queueStore, channel, name, members);
+  }
+
+  /**
+   * Cleans up all data associated with a rotation when it's deleted.
+   * This includes configuration, queue data, scheduled jobs, analytics events,
+   * and timeout state data.
+   * 
+   * @param {string} channel - The Slack channel ID
+   * @param {string} name - The rotation name
+   */
+  cleanupRotationData(channel, name) {
+    console.log(`[INFO] Cleaning up all data for rotation "${name}" in channel ${channel}`);
+    
+    // 1. Delete configuration and queue data
+    this.configStore.deleteItem(channel, name);
+    this.queueStore.deleteItem(channel, name);
+    this.configStore.save();
+    this.queueStore.save();
+    
+    // 2. Stop the scheduled job
+    this.schedulerService.stopJob(channel, name);
+    
+    // 3. Clean up analytics data for this rotation
+    this.cleanupRotationAnalytics(channel, name);
+    
+    // 4. Clean up timeout state data for this rotation
+    this.cleanupRotationTimeouts(channel, name);
+    
+    console.log(`[INFO] Completed cleanup for rotation "${name}" in channel ${channel}`);
+  }
+
+  /**
+   * Removes all analytics events related to a specific rotation.
+   * 
+   * @param {string} channel - The Slack channel ID
+   * @param {string} name - The rotation name
+   */
+  cleanupRotationAnalytics(channel, name) {
+    const events = this.analyticsService.analyticsStore.get('events') || {};
+    let cleaned = false;
+    
+    for (const date in events) {
+      const dailyEvents = events[date];
+      if (Array.isArray(dailyEvents)) {
+        // Filter out events related to this rotation
+        const filteredEvents = dailyEvents.filter(event => {
+          // Keep events that are not related to this rotation
+          return !(event.data && 
+                   event.data.channelId === channel && 
+                   event.data.name === name);
+        });
+        
+        // If we removed any events, update the store
+        if (filteredEvents.length !== dailyEvents.length) {
+          if (filteredEvents.length === 0) {
+            // If no events left for this date, remove the entire date entry
+            this.analyticsService.analyticsStore.deleteItem('events', date);
+          } else {
+            // Update with filtered events
+            this.analyticsService.analyticsStore.setItem('events', date, filteredEvents);
+          }
+          cleaned = true;
+        }
+      }
+    }
+    
+    if (cleaned) {
+      this.analyticsService.analyticsStore.save();
+      console.log(`[INFO] Cleaned up analytics data for rotation "${name}" in channel ${channel}`);
+    }
+  }
+
+  /**
+   * Removes all timeout state data related to a specific rotation.
+   * 
+   * @param {string} channel - The Slack channel ID
+   * @param {string} name - The rotation name
+   */
+  cleanupRotationTimeouts(channel, name) {
+    const stateData = this.stateStore.data || {};
+    let cleaned = false;
+    
+    // Check if this channel has any timeout data
+    if (stateData[channel]) {
+      for (const messageTs in stateData[channel]) {
+        const pickData = stateData[channel][messageTs];
+        // Remove timeout data for this specific rotation
+        if (pickData && pickData.name === name) {
+          this.stateStore.deleteItem(channel, messageTs);
+          cleaned = true;
+        }
+      }
+    }
+    
+    if (cleaned) {
+      this.stateStore.save();
+      console.log(`[INFO] Cleaned up timeout data for rotation "${name}" in channel ${channel}`);
+    }
+  }
+
+  /**
+   * Renames all data associated with a rotation when its name is changed.
+   * This preserves all historical data but updates the rotation name.
+   * 
+   * @param {string} channel - The Slack channel ID
+   * @param {string} oldName - The old rotation name
+   * @param {string} newName - The new rotation name
+   */
+  renameRotationData(channel, oldName, newName) {
+    console.log(`[INFO] Renaming rotation data from "${oldName}" to "${newName}" in channel ${channel}`);
+    
+    // 1. Rename configuration and queue data
+    const oldConfig = this.configStore.getItem(channel, oldName);
+    const oldQueue = this.queueStore.getItem(channel, oldName);
+    
+    if (oldConfig) {
+      this.configStore.setItem(channel, newName, oldConfig);
+      this.configStore.deleteItem(channel, oldName);
+    }
+    
+    if (oldQueue) {
+      this.queueStore.setItem(channel, newName, oldQueue);
+      this.queueStore.deleteItem(channel, oldName);
+    }
+    
+    this.configStore.save();
+    this.queueStore.save();
+    
+    // 2. Stop the old scheduled job and create a new one
+    this.schedulerService.stopJob(channel, oldName);
+    
+    // 3. Update analytics data to use the new rotation name
+    this.renameRotationAnalytics(channel, oldName, newName);
+    
+    // 4. Update timeout state data to use the new rotation name
+    this.renameRotationTimeouts(channel, oldName, newName);
+    
+    console.log(`[INFO] Completed renaming rotation data from "${oldName}" to "${newName}" in channel ${channel}`);
+  }
+
+  /**
+   * Updates all analytics events to use the new rotation name.
+   * 
+   * @param {string} channel - The Slack channel ID
+   * @param {string} oldName - The old rotation name
+   * @param {string} newName - The new rotation name
+   */
+  renameRotationAnalytics(channel, oldName, newName) {
+    const events = this.analyticsService.analyticsStore.get('events') || {};
+    let updated = false;
+    
+    for (const date in events) {
+      const dailyEvents = events[date];
+      if (Array.isArray(dailyEvents)) {
+        // Update events related to this rotation
+        const updatedEvents = dailyEvents.map(event => {
+          if (event.data && 
+              event.data.channelId === channel && 
+              event.data.name === oldName) {
+            // Create a new event object with the updated name
+            return {
+              ...event,
+              data: {
+                ...event.data,
+                name: newName
+              }
+            };
+          }
+          return event;
+        });
+        
+        // Check if any events were updated
+        if (JSON.stringify(updatedEvents) !== JSON.stringify(dailyEvents)) {
+          this.analyticsService.analyticsStore.setItem('events', date, updatedEvents);
+          updated = true;
+        }
+      }
+    }
+    
+    if (updated) {
+      this.analyticsService.analyticsStore.save();
+      console.log(`[INFO] Updated analytics data for rotation rename from "${oldName}" to "${newName}" in channel ${channel}`);
+    }
+  }
+
+  /**
+   * Updates all timeout state data to use the new rotation name.
+   * 
+   * @param {string} channel - The Slack channel ID
+   * @param {string} oldName - The old rotation name
+   * @param {string} newName - The new rotation name
+   */
+  renameRotationTimeouts(channel, oldName, newName) {
+    const stateData = this.stateStore.data || {};
+    let updated = false;
+    
+    // Check if this channel has any timeout data
+    if (stateData[channel]) {
+      for (const messageTs in stateData[channel]) {
+        const pickData = stateData[channel][messageTs];
+        // Update timeout data for this specific rotation
+        if (pickData && pickData.name === oldName) {
+          pickData.name = newName;
+          this.stateStore.setItem(channel, messageTs, pickData);
+          updated = true;
+        }
+      }
+    }
+    
+    if (updated) {
+      this.stateStore.save();
+      console.log(`[INFO] Updated timeout data for rotation rename from "${oldName}" to "${newName}" in channel ${channel}`);
+    }
   }
 
   /**

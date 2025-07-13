@@ -1,10 +1,5 @@
 {
   "C094XV7L6F5": {
-    "1752396031.633839": {
-      "name": "test",
-      "user": "U09516WPPQS",
-      "dateString": "Sunday, July 13"
-    },
     "1752396326.268199": {
       "name": "retro",
       "user": "USLACKBOT",
@@ -17,11 +12,6 @@
     "1752397023.759489": {
       "name": "retro",
       "user": "USLACKBOT"
-    },
-    "1752448805.805839": {
-      "name": "Sweep",
-      "user": "U09501PF30V",
-      "expiresAt": 1752448865470
     }
   }
 }

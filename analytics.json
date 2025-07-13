@@ -38,16 +38,21 @@
         }
       },
       {
-        "timestamp": "2025-07-13T23:16:05.361Z",
-        "type": "pick_accepted",
+        "timestamp": "2025-07-13T23:26:53.935Z",
+        "type": "pick_skipped",
         "data": {
           "channelId": "C094XV7L6F5",
           "responder": "U09501PF30V",
-          "messageTs": "1752448564.783339",
-          "name": "Sweep",
-          "user": "USLACKBOT",
-          "date": "2025-07-13",
-          "expiresAt": 1752448624376
+          "messageTs": "1752449176.859619"
+        }
+      },
+      {
+        "timestamp": "2025-07-13T23:26:56.585Z",
+        "type": "pick_skipped",
+        "data": {
+          "channelId": "C094XV7L6F5",
+          "responder": "U09501PF30V",
+          "messageTs": "1752449176.859619"
         }
       }
     ]
