@@ -51,39 +51,21 @@
     "retro": [
       [
         {
-          "user": "U09516WPPQS",
+          "user": "U09501PF30V",
           "isDeferred": false
         },
         {
-          "user": "U09501PF30V",
+          "user": "U09516WPPQS",
           "isDeferred": false
         }
       ],
       [
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        },
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
         {
           "user": "USLACKBOT",
           "isDeferred": true
-        }
-      ],
-      [
+        },
         {
-          "user": "U09516WPPQS",
+          "user": "USLACKBOT",
           "isDeferred": false
         },
         {
@@ -91,7 +73,21 @@
           "isDeferred": false
         },
         {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
           "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
           "isDeferred": false
         }
       ]

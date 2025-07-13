@@ -94,13 +94,13 @@ function getRotationSchedule(channel, name, members) {
 // ─── Bolt + Socket Mode setup ─────────────────────────────────────────────────
 const socketReceiver = new SocketModeReceiver({
   appToken: process.env.SLACK_APP_TOKEN,
-  logLevel: LogLevel.DEBUG
+  logLevel: LogLevel.INFO
 });
 const app = new App({
   token: process.env.SLACK_BOT_TOKEN,
   signingSecret: process.env.SLACK_SIGNING_SECRET,
   receiver: socketReceiver,
-  logLevel: LogLevel.DEBUG
+  logLevel: LogLevel.INFO
 });
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
@@ -714,27 +714,27 @@ app.action('future_skip', async ({ ack, body, client }) => {
         // Skip is in the current cycle
         const isLastInCurrentCycle = index === currentCycle.length - 1;
         
-        if (isLastInCurrentCycle) {
-            // --- EDGE CASE ---
-            // Remove the last person from the current cycle
-            skippedTurn = currentCycle.splice(index, 1)[0];
-            
-            // Ensure there is a next cycle to move them to
-            if (schedule.length < 2) {
-                schedule.push(generateShuffledCycle(members));
-            }
-            const nextCycle = schedule[1];
-            
-            // Add the postponed turn to the second position of the NEXT cycle
-            nextCycle.splice(1, 0, { user: skippedTurn.user, isDeferred: false });
-            // Add the make-up deferred turn to the end of the NEXT cycle
-            nextCycle.push({ user: skippedTurn.user, isDeferred: true });
+        
+      if (isLastInCurrentCycle) {
+          // --- EDGE CASE ---
+          // Remove the last person from the current cycle
+          skippedTurn = currentCycle.splice(index, 1)[0];
+          
+          // Ensure there is a next cycle to move them to
+          if (schedule.length < 2) {
+              schedule.push(generateShuffledCycle(members));
+          }
+          const nextCycle = schedule[1];
+          
+          // Only add the deferred turn to the end of the NEXT cycle
+          // Remove the line that adds to position 1 - that was causing the duplication
+          nextCycle.push({ user: skippedTurn.user, isDeferred: true });
 
-        } else {
-            // --- NORMAL SKIP in current cycle ---
-            skippedTurn = currentCycle.splice(index, 1)[0];
-            currentCycle.push(skippedTurn);
-        }
+      } else {
+          // --- NORMAL SKIP in current cycle ---
+          skippedTurn = currentCycle.splice(index, 1)[0];
+          currentCycle.push(skippedTurn);
+      }
 
     } else {
         // --- NORMAL SKIP in a future cycle ---

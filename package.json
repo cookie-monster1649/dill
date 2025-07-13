@@ -1,15 +1,21 @@
 {
   "name": "dill-bot",
   "version": "1.0.0",
-  "engines": {
-    "node": "20.x"
-  },
+  "description": "A Slack bot for managing rotations and scheduled tasks",
+  "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "dev": "nodemon index.js"
   },
   "dependencies": {
-    "@slack/bolt": "^4.0.0",
-    "dotenv": "^16.0.0",
-    "cron": "^1.8.2"
-  }
+    "@slack/bolt": "^3.17.1",
+    "dotenv": "^16.3.1",
+    "cron": "^3.1.6"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.2"
+  },
+  "keywords": ["slack", "bot", "rotation", "scheduling"],
+  "author": "Your Name",
+  "license": "MIT"
 }
