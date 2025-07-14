@@ -468,10 +468,25 @@ class DillBot {
             // When show_full_cycle is enabled, always generate enough future dates to match the number of users in both cycles
             let occurrences;
             if (cfg.show_full_cycle) {
+              // If today's pick was accepted, show it first and then start from today (not tomorrow)
+              if (acceptedToday) {
+                const acceptedUser = acceptedTodayUser;
+                const acceptedDate = new Date(today);
+                const formattedDate = formatDate(acceptedDate);
+                let userText = `<@${acceptedUser}>`;
+                let statusText = '   :white_check_mark:';
+                blocks.push({
+                  type: 'section',
+                  text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` }
+                  // No accessory: do not show Skip button for accepted pick
+                });
+              }
+              
               // For each cycle (current, next), pair each user with the next available date
               let occurrences = [];
               let displayQueue = [];
-              let dateCursor = new Date();
+              // If today's pick was accepted, start from today (not tomorrow) to avoid skipping an extra day
+              let dateCursor = acceptedToday ? new Date(today) : new Date();
               let tries = 0;
               // Gather users for current and next cycle
               const cycles = [schedule[0] || [], schedule[1] || []];
@@ -479,6 +494,10 @@ class DillBot {
                 const cycle = cycles[c];
                 if (cycle.length === 0) continue;
                 for (let u = 0; u < cycle.length; u++) {
+                  // Skip the accepted user if today's pick was accepted
+                  if (acceptedToday && cycle[u].user === acceptedTodayUser) {
+                    continue;
+                  }
                   // Find the next available date
                   let found = false;
                   while (!found && tries < 365) { // limit to 1 year lookahead
@@ -512,13 +531,6 @@ class DillBot {
                 let userText = `<@${turn.user}>`;
                 if (turn.isDeferred) userText += ' _(deferred)_';
                 let statusText = '';
-                // Only show status for today if a pick was scheduled for today, or if a pick for today was accepted
-                const dateStr = date.toDateString();
-                if (dateStr === todayStr) {
-                  // If the pick for today was accepted, we already showed it above
-                  // If not, skip showing today (already skipped in occurrences above)
-                  // (No-op)
-                }
                 blocks.push({
                   type: 'section',
                   text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` },
@@ -546,7 +558,9 @@ class DillBot {
               continue; // Skip the rest of the default logic for show_full_cycle
             } else {
               const maxDisplayCount = Math.min(displayCount, config.MAX_DISPLAY_ITEMS);
-              occurrences = getNextOccurrences(cfg, maxDisplayCount);
+              // If today's pick was accepted, start from today (not tomorrow) to avoid skipping an extra day
+              const startDate = acceptedToday ? today : null;
+              occurrences = getNextOccurrences(cfg, maxDisplayCount, startDate);
             }
             let displayQueue = schedule.flat();
             // Debug logging
@@ -561,9 +575,9 @@ class DillBot {
             console.log(`[DEBUG] occurrences[0]:`, occurrences[0] ? occurrences[0].toString() : 'undefined');
             console.log(`[DEBUG] todayStr:`, todayStr);
             // If today's pick was accepted, always show the accepted user for today as the first row
-            if (acceptedToday && occurrences.length > 0) {
+            if (acceptedToday) {
               const acceptedUser = acceptedTodayUser;
-              const acceptedDate = occurrences[0];
+              const acceptedDate = new Date(today);
               const formattedDate = formatDate(acceptedDate);
               let userText = `<@${acceptedUser}>`;
               let statusText = '   :white_check_mark:';
@@ -572,8 +586,6 @@ class DillBot {
                 text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` }
                 // No accessory: do not show Skip button for accepted pick
               });
-              // Remove today from occurrences
-              occurrences = occurrences.slice(1);
               // Remove the accepted user from displayQueue wherever they are (not just at the front)
               displayQueue = displayQueue.filter(turn => turn.user !== acceptedUser);
             }
@@ -585,13 +597,6 @@ class DillBot {
               let userText = `<@${turn.user}>`;
               if (turn.isDeferred) userText += ' _(deferred)_';
               let statusText = '';
-              // Only show status for today if a pick was scheduled for today, or if a pick for today was accepted
-              const dateStr = date.toDateString();
-              if (dateStr === todayStr) {
-                // If the pick for today was accepted, we already showed it above
-                // If not, skip showing today (already skipped in occurrences above)
-                // (No-op)
-              }
               blocks.push({
                 type: 'section',
                 text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` },

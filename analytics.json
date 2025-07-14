@@ -95,6 +95,18 @@
           "user": "USLACKBOT",
           "date": "2025-07-14"
         }
+      },
+      {
+        "timestamp": "2025-07-14T02:15:16.551Z",
+        "type": "pick_accepted",
+        "data": {
+          "channelId": "C09501PRB4M",
+          "responder": "U09501PF30V",
+          "messageTs": "1752459315.458519",
+          "name": "Test",
+          "user": "U09516WPPQS",
+          "date": "2025-07-14"
+        }
       }
     ]
   }
