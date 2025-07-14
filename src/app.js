@@ -444,175 +444,120 @@ class DillBot {
 
         if (cfg.days?.length > 0 && cfg.time && cfg.tz && members.length > 0) {
           try {
-            const maxDisplayCount = cfg.show_full_cycle ? 
-              Math.min(displayCount, config.MAX_DISPLAY_ITEMS_FULL_CYCLE) : 
-              Math.min(displayCount, config.MAX_DISPLAY_ITEMS);
-            
+            // --- BEGIN CYCLE-AWARE, README-ALIGNED OVERVIEW LOGIC ---
             const analytics = this.analyticsService;
             const today = new Date();
             const todayStr = today.toDateString();
             const todayISO = today.toISOString().split('T')[0];
             const events = analytics.analyticsStore.getItem('events', todayISO) || [];
             let acceptedTodayUser = null;
-            let acceptedTodayName = null;
             let acceptedToday = false;
-            // Find if a pick for today was accepted for this rotation
             for (const e of events) {
               if (e.type === 'pick_accepted' && e.data.channelId === channel && e.data.name === name) {
                 acceptedTodayUser = e.data.user;
-                acceptedTodayName = name;
                 acceptedToday = true;
                 break;
               }
             }
-            // When show_full_cycle is enabled, always generate enough future dates to match the number of users in both cycles
-            let occurrences;
-            if (cfg.show_full_cycle) {
-              // If today's pick was accepted, show it first and then start from today (not tomorrow)
+            // Get cycles
+            const cycles = [schedule[0] || [], schedule[1] || []];
+            const currentCycle = cycles[0];
+            const nextCycle = cycles[1];
+            // Generate enough pick dates for both cycles
+            const numPicks = (cfg.show_full_cycle ? (currentCycle.length + nextCycle.length) : config.MAX_DISPLAY_ITEMS);
+            let occurrences = getNextOccurrences(cfg, numPicks);
+            // Build display rows: today (if relevant), then current, divider, then next
+            let displayRows = [];
+            let occIdx = 0;
+            // 1. Handle today's pick if today is a pick day
+            let todayHandled = false;
+            if (occurrences.length > 0 && occurrences[0].toDateString() === todayStr) {
+              // Who is scheduled for today?
+              const todayUser = currentCycle[0]?.user;
+              const todayIsDeferred = currentCycle[0]?.isDeferred || false;
               if (acceptedToday) {
-                const acceptedUser = acceptedTodayUser;
-                const acceptedDate = new Date(today);
-                const formattedDate = formatDate(acceptedDate);
-                let userText = `<@${acceptedUser}>`;
-                let statusText = '   :white_check_mark:';
-                blocks.push({
-                  type: 'section',
-                  text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` }
-                  // No accessory: do not show Skip button for accepted pick
+                displayRows.push({
+                  date: occurrences[0],
+                  user: acceptedTodayUser,
+                  status: 'accepted',
+                  isDeferred: todayIsDeferred,
+                  skipIndex: 0,
+                  cycle: 'current'
                 });
-              }
-              
-              // For each cycle (current, next), pair each user with the next available date
-              let occurrences = [];
-              let displayQueue = [];
-              // If today's pick was accepted, start from today (not tomorrow) to avoid skipping an extra day
-              let dateCursor = acceptedToday ? new Date(today) : new Date();
-              let tries = 0;
-              // Gather users for current and next cycle
-              const cycles = [schedule[0] || [], schedule[1] || []];
-              for (let c = 0; c < cycles.length; c++) {
-                const cycle = cycles[c];
-                if (cycle.length === 0) continue;
-                for (let u = 0; u < cycle.length; u++) {
-                  // Skip the accepted user if today's pick was accepted
-                  if (acceptedToday && cycle[u].user === acceptedTodayUser) {
-                    continue;
-                  }
-                  // Find the next available date
-                  let found = false;
-                  while (!found && tries < 365) { // limit to 1 year lookahead
-                    const next = getNextOccurrences(cfg, 1, dateCursor);
-                    if (next.length > 0) {
-                      const nextDate = next[0];
-                      // Only add if not already present (avoid duplicates)
-                      if (!occurrences.some(d => d.toDateString() === nextDate.toDateString())) {
-                        occurrences.push(nextDate);
-                        displayQueue.push({ turn: cycle[u], cycleIndex: c });
-                        found = true;
-                        // Move cursor to the day after the found date
-                        dateCursor = new Date(nextDate.getTime() + 24*60*60*1000);
-                      } else {
-                        // If duplicate, move cursor forward
-                        dateCursor = new Date(nextDate.getTime() + 24*60*60*1000);
-                      }
-                    } else {
-                      dateCursor.setDate(dateCursor.getDate() + 1);
-                    }
-                    tries++;
-                  }
-                }
-              }
-              // Render the picks, with a divider between cycles
-              let currentCycleLength = cycles[0].length;
-              for (let i = 0; i < occurrences.length && i < displayQueue.length; i++) {
-                const { turn, cycleIndex } = displayQueue[i];
-                const date = occurrences[i];
-                const formattedDate = formatDate(date);
-                let userText = `<@${turn.user}>`;
-                if (turn.isDeferred) userText += ' _(deferred)_';
-                let statusText = '';
-                blocks.push({
-                  type: 'section',
-                  text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` },
-                  accessory: {
-                    type: 'button',
-                    text: { type: 'plain_text', text: 'Skip', emoji: true },
-                    action_id: 'future_skip',
-                    value: JSON.stringify({ channel, name, user: turn.user, index: i })
-                  }
+                // Remove today from occurrences and user from current cycle for display
+                occIdx = 1;
+              } else {
+                displayRows.push({
+                  date: occurrences[0],
+                  user: todayUser,
+                  status: 'pending',
+                  isDeferred: todayIsDeferred,
+                  skipIndex: 0,
+                  cycle: 'current'
                 });
-                // Divider between cycles
-                if (i === currentCycleLength - 1 && i < occurrences.length - 1) {
-                  blocks.push({ type: 'divider' });
-                }
+                occIdx = 1;
               }
-              // Always add Edit/Delete buttons and divider, even for show_full_cycle
-              blocks.push({
-                type: 'actions',
-                elements: [
-                  { type: 'button', text: { type: 'plain_text', text: 'Edit' }, action_id: 'edit_rotation', value: name },
-                  { type: 'button', text: { type: 'plain_text', text: 'Delete' }, action_id: 'delete_rotation_start', value: name, style: 'danger' }
-                ]
-              });
-              blocks.push({ type: 'divider' });
-              continue; // Skip the rest of the default logic for show_full_cycle
-            } else {
-              const maxDisplayCount = Math.min(displayCount, config.MAX_DISPLAY_ITEMS);
-              // If today's pick was accepted, start from today (not tomorrow) to avoid skipping an extra day
-              const startDate = acceptedToday ? today : null;
-              occurrences = getNextOccurrences(cfg, maxDisplayCount, startDate);
+              todayHandled = true;
             }
-            let displayQueue = schedule.flat();
-            // Debug logging
-            console.log(`[DEBUG] Rotation: ${name}`);
-            console.log(`[DEBUG] AcceptedToday:`, acceptedToday, 'User:', acceptedTodayUser, 'Name:', acceptedTodayName);
-            console.log(`[DEBUG] displayQueue:`, displayQueue.map(u => u.user));
-            // Extra debug logging for accepted pick logic
-            console.log(`[DEBUG] All analytics events for today (${todayISO}):`, JSON.stringify(events, null, 2));
-            console.log(`[DEBUG] acceptedToday:`, acceptedToday);
-            console.log(`[DEBUG] acceptedTodayUser:`, acceptedTodayUser);
-            console.log(`[DEBUG] acceptedTodayName:`, acceptedTodayName);
-            console.log(`[DEBUG] occurrences[0]:`, occurrences[0] ? occurrences[0].toString() : 'undefined');
-            console.log(`[DEBUG] todayStr:`, todayStr);
-            // If today's pick was accepted, always show the accepted user for today as the first row
-            if (acceptedToday) {
-              const acceptedUser = acceptedTodayUser;
-              const acceptedDate = new Date(today);
-              const formattedDate = formatDate(acceptedDate);
-              let userText = `<@${acceptedUser}>`;
-              let statusText = '   :white_check_mark:';
-              blocks.push({
-                type: 'section',
-                text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` }
-                // No accessory: do not show Skip button for accepted pick
+            // 2. Current cycle (skip today's pick if already shown)
+            for (let i = (todayHandled ? 1 : 0); i < currentCycle.length && occIdx < occurrences.length; i++, occIdx++) {
+              displayRows.push({
+                date: occurrences[occIdx],
+                user: currentCycle[i].user,
+                status: 'future',
+                isDeferred: currentCycle[i].isDeferred || false,
+                skipIndex: i,
+                cycle: 'current'
               });
-              // Remove the accepted user from displayQueue wherever they are (not just at the front)
-              displayQueue = displayQueue.filter(turn => turn.user !== acceptedUser);
             }
-            // Now pair the rest as usual
-            for (let i = 0; i < maxDisplayCount && i < occurrences.length && i < displayQueue.length; i++) {
-              const turn = displayQueue[i];
-              const date = occurrences[i];
-              const formattedDate = formatDate(date);
-              let userText = `<@${turn.user}>`;
-              if (turn.isDeferred) userText += ' _(deferred)_';
+            // Insert divider after current cycle if next cycle exists
+            let dividerInserted = false;
+            if (nextCycle.length > 0) {
+              displayRows.push({ divider: true });
+              dividerInserted = true;
+            }
+            // 3. Next cycle
+            for (let j = 0; j < nextCycle.length && occIdx < occurrences.length; j++, occIdx++) {
+              displayRows.push({
+                date: occurrences[occIdx],
+                user: nextCycle[j].user,
+                status: 'future',
+                isDeferred: nextCycle[j].isDeferred || false,
+                skipIndex: currentCycle.length + j,
+                cycle: 'next'
+              });
+            }
+            // 4. Render displayRows
+            for (let i = 0; i < displayRows.length; i++) {
+              const row = displayRows[i];
+              if (row.divider) {
+                blocks.push({ type: 'divider' });
+                continue;
+              }
+              const formattedDate = formatDate(row.date);
+              let userText = `<@${row.user}>`;
+              if (row.isDeferred) userText += ' _(deferred)_';
               let statusText = '';
-              blocks.push({
-                type: 'section',
-                text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` },
-                accessory: {
+              let accessory = null;
+              if (row.status === 'accepted') {
+                statusText = '   :white_check_mark:';
+              } else if (row.status === 'pending') {
+                statusText = '   _Pending_';
+              } else if (row.status === 'future') {
+                accessory = {
                   type: 'button',
                   text: { type: 'plain_text', text: 'Skip', emoji: true },
                   action_id: 'future_skip',
-                  value: JSON.stringify({ channel, name, user: turn.user, index: i })
-                }
-              });
-              const currentCycleLength = schedule[0].length;
-              if (i === currentCycleLength - 1 && i < maxDisplayCount - 1) {
-                blocks.push({ type: 'divider' });
+                  value: JSON.stringify({ channel, name, user: row.user, index: row.skipIndex })
+                };
               }
+              blocks.push({
+                type: 'section',
+                text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` },
+                ...(accessory ? { accessory } : {})
+              });
             }
-            // Always add Edit/Delete buttons and divider, even for show_full_cycle
+            // Always add Edit/Delete buttons and divider
             blocks.push({
               type: 'actions',
               elements: [
@@ -621,6 +566,8 @@ class DillBot {
               ]
             });
             blocks.push({ type: 'divider' });
+            continue; // Skip the rest of the old logic
+            // --- END CYCLE-AWARE, README-ALIGNED OVERVIEW LOGIC ---
           } catch (error) {
             console.error(`Error calculating next dates for "${name}":`, error);
             blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Could not calculate schedule._' } });

@@ -418,13 +418,34 @@ class ActionHandlers {
       const membersAdded = newMembers.filter(m => !oldMembers.includes(m));
       const membersRemoved = oldMembers.filter(m => !newMembers.includes(m));
       
+      if (membersRemoved.length > 0) {
+        console.log(`[INFO] Removing ${membersRemoved.length} members from rotation "${newName}": ${membersRemoved.join(', ')}`);
+      }
+      
       let schedule = this.bot.getRotationSchedule(channel, newName, oldMembers);
       schedule = schedule.map(cycle => cycle.filter(turn => !membersRemoved.includes(turn.user)));
 
       if (membersAdded.length > 0) {
         const { generateShuffledCycle } = require('../utils/rotationHelpers');
-        const newTurns = membersAdded.map(user => ({ user, isDeferred: false }));
-        schedule[0].push(...newTurns);
+        
+        console.log(`[INFO] Adding ${membersAdded.length} new members to rotation "${newName}": ${membersAdded.join(', ')}`);
+        // For each future cycle, append new members to the end. If the cycle doesn't exist, create it as a shuffled cycle of all current members.
+        for (let i = 1; i <= 2; i++) {
+          if (schedule.length > i) {
+            // Append new members to the end of the cycle
+            for (const user of membersAdded) {
+              // Only add if not already present in the cycle
+              if (!schedule[i].some(turn => turn.user === user)) {
+                schedule[i].push({ user, isDeferred: false });
+              }
+            }
+            console.log(`[INFO] Appended new members to cycle ${i}`);
+          } else {
+            // Create the cycle as a shuffled cycle of all current members
+            schedule.push(generateShuffledCycle(newMembers));
+            console.log(`[INFO] Created new cycle ${i} with all members`);
+          }
+        }
       }
       
       this.bot.queueStore.setItem(channel, newName, schedule);

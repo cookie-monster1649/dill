@@ -60,7 +60,7 @@
     }
   },
   "C09501PRB4M": {
-    "Test": {
+    "test": {
       "days": [
         "mon",
         "tue",
@@ -68,17 +68,17 @@
         "thu",
         "fri"
       ],
-      "time": "04:00",
+      "time": "01:00",
       "members": [
         "U09516WPPQS",
-        "U09501PF30V",
-        "USLACKBOT"
+        "USLACKBOT",
+        "U09501PF30V"
       ],
-      "tz": "Etc/GMT-10",
+      "tz": "Etc/GMT-11",
       "timeout": null,
       "frequency": "weekly",
-      "show_full_cycle": false,
-      "startDate": "2025-07-14T02:15:05.841Z"
+      "show_full_cycle": true,
+      "startDate": "2025-07-14T03:03:41.650Z"
     }
   }
 }
