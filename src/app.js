@@ -548,9 +548,19 @@ class DillBot {
               occurrences = getNextOccurrences(cfg, maxDisplayCount);
             }
             let displayQueue = schedule.flat();
-            // If today's pick was accepted, show it as the first row, then skip today in occurrences/queue
-            if (acceptedToday && occurrences.length > 0 && displayQueue.length > 0) {
-              // Find the accepted user in the queue (may not be at front if queue advanced)
+            // Debug logging
+            console.log(`[DEBUG] Rotation: ${name}`);
+            console.log(`[DEBUG] AcceptedToday:`, acceptedToday, 'User:', acceptedTodayUser, 'Name:', acceptedTodayName);
+            console.log(`[DEBUG] displayQueue:`, displayQueue.map(u => u.user));
+            // Extra debug logging for accepted pick logic
+            console.log(`[DEBUG] All analytics events for today (${todayISO}):`, JSON.stringify(events, null, 2));
+            console.log(`[DEBUG] acceptedToday:`, acceptedToday);
+            console.log(`[DEBUG] acceptedTodayUser:`, acceptedTodayUser);
+            console.log(`[DEBUG] acceptedTodayName:`, acceptedTodayName);
+            console.log(`[DEBUG] occurrences[0]:`, occurrences[0] ? occurrences[0].toString() : 'undefined');
+            console.log(`[DEBUG] todayStr:`, todayStr);
+            // If today's pick was accepted, always show the accepted user for today as the first row
+            if (acceptedToday && occurrences.length > 0) {
               const acceptedUser = acceptedTodayUser;
               const acceptedDate = occurrences[0];
               const formattedDate = formatDate(acceptedDate);
@@ -561,12 +571,10 @@ class DillBot {
                 text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` }
                 // No accessory: do not show Skip button for accepted pick
               });
-              // Remove today from occurrences and the accepted user from the queue if present
+              // Remove today from occurrences
               occurrences = occurrences.slice(1);
-              // Only remove the accepted user if they're at the front (queue already advanced)
-              if (displayQueue[0] && displayQueue[0].user === acceptedUser) {
-                displayQueue = displayQueue.slice(1);
-              }
+              // Remove the accepted user from displayQueue wherever they are (not just at the front)
+              displayQueue = displayQueue.filter(turn => turn.user !== acceptedUser);
             }
             // Now pair the rest as usual
             for (let i = 0; i < maxDisplayCount && i < occurrences.length && i < displayQueue.length; i++) {
@@ -632,6 +640,8 @@ class DillBot {
       accessory: { type: 'button', text: { type: 'plain_text', text: 'New Rotation' }, action_id: 'create_new', style: 'primary' }
     });
 
+    // Before returning blocks, log the final blocks
+    console.log(`[DEBUG] Final blocks for all rotations:`, JSON.stringify(blocks, null, 2));
     return blocks;
   }
 

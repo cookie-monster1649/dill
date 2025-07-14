@@ -36,5 +36,27 @@
       "show_full_cycle": true,
       "startDate": "2025-07-14T00:11:42.179Z"
     }
+  },
+  "C0952CNHSA1": {
+    "Next": {
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri"
+      ],
+      "time": "02:00",
+      "members": [
+        "U09516WPPQS",
+        "U09501PF30V",
+        "USLACKBOT"
+      ],
+      "tz": "Etc/GMT-10",
+      "timeout": null,
+      "frequency": "weekly",
+      "show_full_cycle": true,
+      "startDate": "2025-07-14T01:46:14.835Z"
+    }
   }
 }

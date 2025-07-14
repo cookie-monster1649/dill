@@ -84,5 +84,47 @@
         }
       ]
     ]
+  },
+  "C0952CNHSA1": {
+    "Next": [
+      [
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        }
+      ]
+    ]
   }
 }
