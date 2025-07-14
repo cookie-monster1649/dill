@@ -58,5 +58,27 @@
       "show_full_cycle": true,
       "startDate": "2025-07-14T01:46:14.835Z"
     }
+  },
+  "C09501PRB4M": {
+    "test": {
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri"
+      ],
+      "time": "01:00",
+      "members": [
+        "U09516WPPQS",
+        "USLACKBOT",
+        "U09501PF30V"
+      ],
+      "tz": "Etc/GMT-11",
+      "timeout": null,
+      "frequency": "weekly",
+      "show_full_cycle": true,
+      "startDate": "2025-07-14T03:03:41.650Z"
+    }
   }
 }
