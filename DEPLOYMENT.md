@@ -70,6 +70,13 @@ LOG_LEVEL=INFO
    heroku ps:scale web=1
    ```
 
+6. **Verify deployment**:
+   ```bash
+   heroku logs --tail
+   # Check health endpoint
+   curl https://your-dill-bot.herokuapp.com/health
+   ```
+
 ### Option B: Railway
 
 1. **Connect your GitHub repo**
@@ -121,6 +128,7 @@ LOG_LEVEL=INFO
    - Check if app is running: `heroku logs --tail`
    - Verify environment variables are set
    - Check Slack app permissions
+   - Test health endpoint: `curl https://your-app.herokuapp.com/health`
 
 2. **Scheduling not working**:
    - Verify timezone settings
@@ -131,6 +139,11 @@ LOG_LEVEL=INFO
    - Monitor memory usage with `/dill status`
    - Consider upgrading hosting plan
    - Check for memory leaks in logs
+
+4. **Heroku R10 Boot Timeout**:
+   - Ensure Procfile exists with `web: npm start`
+   - Verify app binds to `$PORT` environment variable
+   - Check that HTTP server starts properly in logs
 
 ### Support
 

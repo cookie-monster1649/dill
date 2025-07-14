@@ -9,6 +9,7 @@
 require('dotenv').config();
 
 const { App, SocketModeReceiver, LogLevel } = require('@slack/bolt');
+const http = require('http');
 
 // Import our modular services and utilities
 const NestedStore = require('./stores/NestedStore');
@@ -1021,8 +1022,12 @@ class DillBot {
    * Starts the bot and all background services.
    */
   async start() {
+    // Start the Slack app
     await this.app.start();
     console.log('⚡️ Dill Bot is running!');
+    
+    // Start HTTP server for Heroku compatibility
+    this.startHttpServer();
     
     this.scheduleAll();
     this.timeoutService.startTimeoutReaper();
@@ -1043,6 +1048,54 @@ class DillBot {
   }
 
   /**
+   * Starts an HTTP server to satisfy Heroku's PORT binding requirement.
+   * This server provides a simple health check endpoint.
+   */
+  startHttpServer() {
+    const port = process.env.PORT || 3000;
+    
+    const server = http.createServer((req, res) => {
+      // Set CORS headers
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      
+      if (req.method === 'OPTIONS') {
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      
+      if (req.url === '/health' || req.url === '/') {
+        const activeJobs = this.schedulerService.getActiveJobCount();
+        const memoryUsage = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
+        
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          status: 'healthy',
+          service: 'dill-bot',
+          timestamp: new Date().toISOString(),
+          uptime: process.uptime(),
+          memory: `${memoryUsage}MB`,
+          activeJobs: activeJobs,
+          message: 'Dill Bot is running and healthy!'
+        }));
+      } else {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Not found' }));
+      }
+    });
+    
+    server.listen(port, () => {
+      console.log(`🌐 HTTP server listening on port ${port}`);
+      console.log(`🔗 Health check available at http://localhost:${port}/health`);
+    });
+    
+    // Store server reference for graceful shutdown
+    this.httpServer = server;
+  }
+
+  /**
    * Sets up graceful shutdown handlers.
    */
   setupGracefulShutdown() {
@@ -1050,6 +1103,14 @@ class DillBot {
       console.log(`\n🛑 Received ${signal}, shutting down gracefully...`);
       this.timeoutService.stopTimeoutReaper();
       this.schedulerService.stopAllJobs();
+      
+      // Close HTTP server if it exists
+      if (this.httpServer) {
+        this.httpServer.close(() => {
+          console.log('🌐 HTTP server closed');
+        });
+      }
+      
       await this.app.stop();
       process.exit(0);
     };

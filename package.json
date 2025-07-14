@@ -8,6 +8,7 @@
     "dev": "nodemon src/index.js",
     "prod": "NODE_ENV=production node src/index.js",
     "test": "echo \"No tests specified\" && exit 0",
+    "health": "node scripts/health-check.js",
     "docker:build": "docker build -f docker/Dockerfile -t dill-bot .",
     "docker:run": "docker run -p 3000:3000 --env-file .env -v $(pwd)/data:/app/data dill-bot",
     "docker:compose": "cd docker && docker-compose up -d",
