@@ -18,23 +18,23 @@
     },
     "Sweep": {
       "days": [
-        "tue",
         "mon",
+        "tue",
         "wed",
         "thu",
         "fri"
       ],
-      "time": "10:00",
+      "time": "11:00",
       "members": [
         "U09501PF30V",
         "U09516WPPQS",
         "USLACKBOT"
       ],
       "tz": "Etc/GMT-10",
-      "timeout": 1,
+      "timeout": null,
       "frequency": "weekly",
       "show_full_cycle": true,
-      "startDate": "2025-07-13T23:41:59.853Z"
+      "startDate": "2025-07-14T00:11:42.179Z"
     }
   }
 }

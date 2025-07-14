@@ -59,7 +59,7 @@ function getWeekNumber(date) {
  * };
  * const occurrences = getNextOccurrences(config, 5);
  */
-function getNextOccurrences(config, count) {
+function getNextOccurrences(config, count, startDate) {
   const occurrences = [];
   if (!config.days?.length || !config.time || !config.tz) return occurrences;
 
@@ -69,7 +69,7 @@ function getNextOccurrences(config, count) {
   const startWeek = getWeekNumber(rotationStartDate);
   const frequencyInterval = config.frequency === 'fortnightly' ? 2 : config.frequency === 'monthly' ? 4 : 1;
 
-  let currentDate = new Date();
+  let currentDate = startDate ? new Date(startDate) : new Date();
   currentDate.setSeconds(0, 0);
 
   // Check if today is a valid pick day and time has not passed

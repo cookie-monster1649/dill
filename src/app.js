@@ -429,9 +429,15 @@ class DillBot {
         const cfg = channelConfig[name];
         const members = cfg.members || [];
         const schedule = this.getRotationSchedule(channel, name, members);
-        const displayCount = cfg.show_full_cycle ? 
-          schedule[0].length + (schedule[1] || []).length : 
-          config.MAX_DISPLAY_ITEMS;
+        // Calculate the number of picks to show: all users in current + next cycle if show_full_cycle
+        let displayCount;
+        if (cfg.show_full_cycle) {
+          const currentCycleLength = schedule[0]?.length || 0;
+          const nextCycleLength = schedule[1]?.length || 0;
+          displayCount = currentCycleLength + nextCycleLength;
+        } else {
+          displayCount = config.MAX_DISPLAY_ITEMS;
+        }
 
         blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `*${name}*` } });
 
@@ -458,7 +464,89 @@ class DillBot {
                 break;
               }
             }
-            let occurrences = getNextOccurrences(cfg, maxDisplayCount);
+            // When show_full_cycle is enabled, always generate enough future dates to match the number of users in both cycles
+            let occurrences;
+            if (cfg.show_full_cycle) {
+              // For each cycle (current, next), pair each user with the next available date
+              let occurrences = [];
+              let displayQueue = [];
+              let dateCursor = new Date();
+              let tries = 0;
+              // Gather users for current and next cycle
+              const cycles = [schedule[0] || [], schedule[1] || []];
+              for (let c = 0; c < cycles.length; c++) {
+                const cycle = cycles[c];
+                if (cycle.length === 0) continue;
+                for (let u = 0; u < cycle.length; u++) {
+                  // Find the next available date
+                  let found = false;
+                  while (!found && tries < 365) { // limit to 1 year lookahead
+                    const next = getNextOccurrences(cfg, 1, dateCursor);
+                    if (next.length > 0) {
+                      const nextDate = next[0];
+                      // Only add if not already present (avoid duplicates)
+                      if (!occurrences.some(d => d.toDateString() === nextDate.toDateString())) {
+                        occurrences.push(nextDate);
+                        displayQueue.push({ turn: cycle[u], cycleIndex: c });
+                        found = true;
+                        // Move cursor to the day after the found date
+                        dateCursor = new Date(nextDate.getTime() + 24*60*60*1000);
+                      } else {
+                        // If duplicate, move cursor forward
+                        dateCursor = new Date(nextDate.getTime() + 24*60*60*1000);
+                      }
+                    } else {
+                      dateCursor.setDate(dateCursor.getDate() + 1);
+                    }
+                    tries++;
+                  }
+                }
+              }
+              // Render the picks, with a divider between cycles
+              let currentCycleLength = cycles[0].length;
+              for (let i = 0; i < occurrences.length && i < displayQueue.length; i++) {
+                const { turn, cycleIndex } = displayQueue[i];
+                const date = occurrences[i];
+                const formattedDate = formatDate(date);
+                let userText = `<@${turn.user}>`;
+                if (turn.isDeferred) userText += ' _(deferred)_';
+                let statusText = '';
+                // Only show status for today if a pick was scheduled for today, or if a pick for today was accepted
+                const dateStr = date.toDateString();
+                if (dateStr === todayStr) {
+                  // If the pick for today was accepted, we already showed it above
+                  // If not, skip showing today (already skipped in occurrences above)
+                  // (No-op)
+                }
+                blocks.push({
+                  type: 'section',
+                  text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` },
+                  accessory: {
+                    type: 'button',
+                    text: { type: 'plain_text', text: 'Skip', emoji: true },
+                    action_id: 'future_skip',
+                    value: JSON.stringify({ channel, name, user: turn.user, index: i })
+                  }
+                });
+                // Divider between cycles
+                if (i === currentCycleLength - 1 && i < occurrences.length - 1) {
+                  blocks.push({ type: 'divider' });
+                }
+              }
+              // Always add Edit/Delete buttons and divider, even for show_full_cycle
+              blocks.push({
+                type: 'actions',
+                elements: [
+                  { type: 'button', text: { type: 'plain_text', text: 'Edit' }, action_id: 'edit_rotation', value: name },
+                  { type: 'button', text: { type: 'plain_text', text: 'Delete' }, action_id: 'delete_rotation_start', value: name, style: 'danger' }
+                ]
+              });
+              blocks.push({ type: 'divider' });
+              continue; // Skip the rest of the default logic for show_full_cycle
+            } else {
+              const maxDisplayCount = Math.min(displayCount, config.MAX_DISPLAY_ITEMS);
+              occurrences = getNextOccurrences(cfg, maxDisplayCount);
+            }
             let displayQueue = schedule.flat();
             // If today's pick was accepted, show it as the first row, then skip today in occurrences/queue
             if (acceptedToday && occurrences.length > 0 && displayQueue.length > 0) {
@@ -510,6 +598,15 @@ class DillBot {
                 blocks.push({ type: 'divider' });
               }
             }
+            // Always add Edit/Delete buttons and divider, even for show_full_cycle
+            blocks.push({
+              type: 'actions',
+              elements: [
+                { type: 'button', text: { type: 'plain_text', text: 'Edit' }, action_id: 'edit_rotation', value: name },
+                { type: 'button', text: { type: 'plain_text', text: 'Delete' }, action_id: 'delete_rotation_start', value: name, style: 'danger' }
+              ]
+            });
+            blocks.push({ type: 'divider' });
           } catch (error) {
             console.error(`Error calculating next dates for "${name}":`, error);
             blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Could not calculate schedule._' } });
@@ -520,14 +617,6 @@ class DillBot {
           blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Rotation is missing a schedule (days, time, or timezone)._' } });
         }
 
-        blocks.push({
-          type: 'actions',
-          elements: [
-            { type: 'button', text: { type: 'plain_text', text: 'Edit' }, action_id: 'edit_rotation', value: name },
-            { type: 'button', text: { type: 'plain_text', text: 'Delete' }, action_id: 'delete_rotation_start', value: name, style: 'danger' }
-          ]
-        });
-        blocks.push({ type: 'divider' });
       }
     } else {
       blocks.push({
@@ -597,9 +686,9 @@ class DillBot {
     ];
 
     try {
-      await slackApiCall(this.app.client.conversations.join, { channel });
+      await this.app.client.conversations.join({ channel });
     } catch (e) {
-      console.warn(`[WARN] Could not join channel ${channel}. This is expected in DMs. Error: ${e.data.error}`);
+      console.warn(`[WARN] Could not join channel ${channel}. This is expected in DMs. Error: ${e.data?.error || e.message}`);
     }
     
     try {

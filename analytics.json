@@ -55,6 +55,17 @@
           "messageTs": "1752449176.859619"
         }
       }
+    ],
+    "2025-07-14": [
+      {
+        "timestamp": "2025-07-14T00:00:16.151Z",
+        "type": "pick_skipped",
+        "data": {
+          "channelId": "C094XV7L6F5",
+          "responder": "U09501PF30V",
+          "messageTs": "1752451202.373639"
+        }
+      }
     ]
   }
 }
