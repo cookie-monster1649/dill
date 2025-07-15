@@ -4,6 +4,8 @@ Pickle is dead. Turnip was on the horizon. But Dill is here, fresh, aromatic and
 
 Dill Bot is a Slack application designed to manage rotations, and other scheduled team tasks with ease. It provides a simple, interactive interface within Slack to create, manage, and automate user queues per channel.
 
+Please excuse the AI's sense of note taking. It doesn't fully understand what it means to be human, nor how not to take "write comments that can be understood by a junior engineer" (ie, me) too literally.  
+
 ## Features
 
 ### Definitions
