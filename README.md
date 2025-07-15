@@ -199,6 +199,51 @@ docker run -d --name dill-bot-container dill-bot
 docker logs dill-bot-container
 ```
 
+## 🔧 Troubleshooting
+
+### Connection Issues
+
+If you encounter WebSocket connection errors like `Unhandled event 'server explicit disconnect' in state 'connecting'`, the bot now includes improved error handling and automatic retry logic.
+
+**Common causes:**
+- Network connectivity issues
+- Slack service temporary outages
+- Firewall or proxy blocking WebSocket connections
+- Invalid or expired Slack tokens
+
+**Solutions:**
+1. **Check your environment variables** - Ensure `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_SIGNING_SECRET` are correctly set
+2. **Verify Slack app configuration** - Make sure Socket Mode is enabled in your Slack app settings
+3. **Check network connectivity** - Ensure your server can reach Slack's WebSocket endpoints
+4. **Monitor logs** - The bot now includes detailed connection logging and health checks
+
+**Testing connection:**
+```bash
+# Run the connection test script
+node test-connection.js
+```
+
+**Health check endpoint:**
+```bash
+# Check bot health (if running on port 3000)
+curl http://localhost:3000/health
+```
+
+### Bot Not Responding
+
+If the bot stops responding to commands:
+
+1. **Check the logs** for any error messages
+2. **Verify the bot is still running** - Look for the "⚡️ Dill Bot is running!" message
+3. **Check connection status** - The health endpoint will show if the Slack connection is active
+4. **Restart the bot** - The improved error handling should prevent crashes, but a restart may be needed for network issues
+
+### Performance Issues
+
+- **Memory usage** - The bot logs memory usage and will warn if it gets too high
+- **Rate limiting** - Built-in rate limiting prevents API abuse
+- **Analytics cleanup** - Old analytics data is automatically cleaned up daily
+
 4. Stop the container:
 
 ```bash

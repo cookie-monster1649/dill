@@ -20,13 +20,19 @@
   },
   "dependencies": {
     "@slack/bolt": "^3.17.1",
+    "cron": "^3.1.6",
     "dotenv": "^16.3.1",
-    "cron": "^3.1.6"
+    "luxon": "^3.7.1"
   },
   "devDependencies": {
     "nodemon": "^3.0.2"
   },
-  "keywords": ["slack", "bot", "rotation", "scheduling"],
+  "keywords": [
+    "slack",
+    "bot",
+    "rotation",
+    "scheduling"
+  ],
   "author": "Your Name",
   "license": "MIT",
   "engines": {

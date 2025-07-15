@@ -136,10 +136,38 @@ function generateTimezoneOptions() {
   });
 }
 
+const { DateTime } = require('luxon');
+
+/**
+ * Formats a date into a human-readable string in the given timezone.
+ * @param {Date|DateTime|string} date - The date to format
+ * @param {string} tz - The IANA timezone string (e.g., 'Etc/GMT-10')
+ * @returns {string} Formatted date string
+ */
+function formatDateTz(date, tz) {
+  let dt = date instanceof DateTime ? date : DateTime.fromJSDate(date instanceof Date ? date : new Date(date));
+  if (tz) dt = dt.setZone(tz);
+  return dt.toFormat('ccc LLL dd yyyy'); // e.g., Tue Jul 15 2025
+}
+
+/**
+ * Gets the ISO date string (YYYY-MM-DD) for a given date in the given timezone.
+ * @param {Date|DateTime|string} date - The date
+ * @param {string} tz - The IANA timezone string
+ * @returns {string} ISO date string (YYYY-MM-DD)
+ */
+function getIsoDateTz(date, tz) {
+  let dt = date instanceof DateTime ? date : DateTime.fromJSDate(date instanceof Date ? date : new Date(date));
+  if (tz) dt = dt.setZone(tz);
+  return dt.toISODate();
+}
+
 module.exports = {
   WEEKDAY_MAP,
   getWeekNumber,
   getNextOccurrences,
   formatDate,
-  generateTimezoneOptions
+  generateTimezoneOptions,
+  formatDateTz,
+  getIsoDateTz
 }; 

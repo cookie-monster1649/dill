@@ -68,17 +68,39 @@
         "thu",
         "fri"
       ],
-      "time": "01:00",
+      "time": "10:00",
       "members": [
         "U09516WPPQS",
         "USLACKBOT",
         "U09501PF30V"
       ],
-      "tz": "Etc/GMT-11",
+      "tz": "Etc/GMT-12",
       "timeout": null,
       "frequency": "weekly",
       "show_full_cycle": true,
       "startDate": "2025-07-14T03:03:41.650Z"
+    }
+  },
+  "C094VF5KSJX": {
+    "Sweep": {
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri"
+      ],
+      "time": "15:00",
+      "members": [
+        "U09516WPPQS",
+        "U09501PF30V",
+        "USLACKBOT"
+      ],
+      "tz": "Etc/GMT-10",
+      "timeout": null,
+      "frequency": "weekly",
+      "show_full_cycle": true,
+      "startDate": "2025-07-15T07:24:36.095Z"
     }
   }
 }

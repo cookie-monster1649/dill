@@ -25,7 +25,9 @@ const {
 const { 
   getNextOccurrences, 
   formatDate, 
-  generateTimezoneOptions 
+  generateTimezoneOptions, 
+  formatDateTz, 
+  getIsoDateTz 
 } = require('./utils/dateHelpers');
 const { 
   getNextUser, 
@@ -87,7 +89,43 @@ class DillBot {
     const socketReceiver = new SocketModeReceiver({
       appToken: process.env.SLACK_APP_TOKEN,
       logLevel: LogLevel.WARN,
+      // Add connection timeout and retry settings
+      connectionTimeout: 30000, // 30 seconds
+      maxReconnectionAttempts: 10,
+      reconnectionBackoff: 1000, // Start with 1 second
     });
+
+    // Add error handling for socket mode connection issues
+    socketReceiver.client.on('unable_to_socket_mode_start', async () => {
+      console.error('[ERROR] Unable to start Socket Mode client');
+      process.exit(1);
+    });
+
+    socketReceiver.client.on('unable_to_send_socket_request', async (error) => {
+      console.error('[ERROR] Unable to send socket request:', error);
+    });
+
+    socketReceiver.client.on('error', (error) => {
+      console.error('[ERROR] Socket Mode client error:', error);
+    });
+
+    // Handle connection close and attempt reconnection
+    socketReceiver.client.on('close', (code, reason) => {
+      console.warn(`[WARN] Socket Mode connection closed (code: ${code}, reason: ${reason})`);
+      // Don't exit immediately, let the retry logic handle reconnection
+    });
+
+    // Handle WebSocket errors that might cause the state machine error
+    socketReceiver.client.on('error', (error) => {
+      console.error('[ERROR] WebSocket error:', error);
+      // Log additional context for debugging
+      if (error.message && error.message.includes('server explicit disconnect')) {
+        console.error('[ERROR] Server explicitly disconnected - this may be due to network issues or Slack service problems');
+      }
+    });
+
+    // Store socket receiver for potential reconnection
+    this.socketReceiver = socketReceiver;
 
     this.app = new App({
       token: process.env.SLACK_BOT_TOKEN,
@@ -446,9 +484,10 @@ class DillBot {
           try {
             // --- BEGIN CYCLE-AWARE, README-ALIGNED OVERVIEW LOGIC ---
             const analytics = this.analyticsService;
-            const today = new Date();
-            const todayStr = today.toDateString();
-            const todayISO = today.toISOString().split('T')[0];
+            // Use rotation timezone for all date logic
+            const nowTz = require('luxon').DateTime.now().setZone(cfg.tz);
+            const todayStr = formatDateTz(nowTz, cfg.tz);
+            const todayISO = getIsoDateTz(nowTz, cfg.tz);
             const events = analytics.analyticsStore.getItem('events', todayISO) || [];
             let acceptedTodayUser = null;
             let acceptedToday = false;
@@ -461,32 +500,59 @@ class DillBot {
             }
             // Get cycles
             const cycles = [schedule[0] || [], schedule[1] || []];
-            const currentCycle = cycles[0];
+            let currentCycle = cycles[0];
             const nextCycle = cycles[1];
             // Generate enough pick dates for both cycles
             const numPicks = (cfg.show_full_cycle ? (currentCycle.length + nextCycle.length) : config.MAX_DISPLAY_ITEMS);
             let occurrences = getNextOccurrences(cfg, numPicks);
+            // --- NEW: Find the user currently out for acceptance (pending pick) ---
+            let pendingPickUser = null;
+            let pendingPickIsDeferred = false;
+            let pendingPickMsgTs = null;
+            const activePicks = this.timeoutService.getActivePicks();
+            for (const pick of activePicks) {
+              if (pick.channelId === channel && pick.name === name) {
+                // Only show as pending if the pick is for today
+                const pickDateStr = formatDateTz(nowTz, cfg.tz); // always today
+                // (If you want to be stricter, you could store the pick date in pick and compare)
+                pendingPickUser = pick.user;
+                pendingPickIsDeferred = pick.isDeferred || false;
+                pendingPickMsgTs = pick.messageTs;
+                break;
+              }
+            }
             // Build display rows: today (if relevant), then current, divider, then next
             let displayRows = [];
             let occIdx = 0;
-            // 1. Handle today's pick if today is a pick day
+            // 1. Handle today's pick if today is a pick day (in rotation tz)
             let todayHandled = false;
-            if (occurrences.length > 0 && occurrences[0].toDateString() === todayStr) {
-              // Who is scheduled for today?
-              const todayUser = currentCycle[0]?.user;
-              const todayIsDeferred = currentCycle[0]?.isDeferred || false;
+            if (occurrences.length > 0 && formatDateTz(occurrences[0], cfg.tz) === todayStr) {
               if (acceptedToday) {
+                // Accepted today: show as accepted
                 displayRows.push({
                   date: occurrences[0],
                   user: acceptedTodayUser,
                   status: 'accepted',
-                  isDeferred: todayIsDeferred,
+                  isDeferred: false, // Could be improved if you want to track
                   skipIndex: 0,
                   cycle: 'current'
                 });
-                // Remove today from occurrences and user from current cycle for display
+                occIdx = 1;
+              } else if (pendingPickUser) {
+                // There is a pick out for acceptance: show as pending
+                displayRows.push({
+                  date: occurrences[0],
+                  user: pendingPickUser,
+                  status: 'pending',
+                  isDeferred: pendingPickIsDeferred,
+                  skipIndex: 0,
+                  cycle: 'current'
+                });
                 occIdx = 1;
               } else {
+                // Fallback: show first in queue as pending (should rarely happen)
+                const todayUser = currentCycle[0]?.user;
+                const todayIsDeferred = currentCycle[0]?.isDeferred || false;
                 displayRows.push({
                   date: occurrences[0],
                   user: todayUser,
@@ -500,7 +566,13 @@ class DillBot {
               todayHandled = true;
             }
             // 2. Current cycle (skip today's pick if already shown)
+            // If pendingPickUser is set, skip them in the queue display
+            let skipUserId = null;
+            if (!acceptedToday && pendingPickUser) {
+              skipUserId = pendingPickUser;
+            }
             for (let i = (todayHandled ? 1 : 0); i < currentCycle.length && occIdx < occurrences.length; i++, occIdx++) {
+              if (skipUserId && currentCycle[i].user === skipUserId) continue;
               displayRows.push({
                 date: occurrences[occIdx],
                 user: currentCycle[i].user,
@@ -534,7 +606,7 @@ class DillBot {
                 blocks.push({ type: 'divider' });
                 continue;
               }
-              const formattedDate = formatDate(row.date);
+              const formattedDate = formatDateTz(row.date, cfg.tz);
               let userText = `<@${row.user}>`;
               if (row.isDeferred) userText += ' _(deferred)_';
               let statusText = '';
@@ -543,6 +615,12 @@ class DillBot {
                 statusText = '   :white_check_mark:';
               } else if (row.status === 'pending') {
                 statusText = '   _Pending_';
+                accessory = {
+                  type: 'button',
+                  text: { type: 'plain_text', text: 'Skip', emoji: true },
+                  action_id: 'future_skip',
+                  value: JSON.stringify({ channel, name, user: row.user, index: row.skipIndex })
+                };
               } else if (row.status === 'future') {
                 accessory = {
                   type: 'button',
@@ -593,8 +671,6 @@ class DillBot {
       accessory: { type: 'button', text: { type: 'plain_text', text: 'New Rotation' }, action_id: 'create_new', style: 'primary' }
     });
 
-    // Before returning blocks, log the final blocks
-    console.log(`[DEBUG] Final blocks for all rotations:`, JSON.stringify(blocks, null, 2));
     return blocks;
   }
 
@@ -602,65 +678,41 @@ class DillBot {
    * Starts a rotation pick.
    */
   async startPick(channel, name, pickDateOverride = null) {
-    // Check if a pick was already accepted for this rotation today
-    const today = new Date();
-    const todayISO = today.toISOString().split('T')[0];
+    const cfg = this.configStore.getItem(channel, name);
+    const { getIsoDateTz } = require('./utils/dateHelpers');
+    const { DateTime } = require('luxon');
+    // Use rotation timezone for analytics event lookup
+    const nowTz = DateTime.now().setZone(cfg.tz);
+    const todayISO = getIsoDateTz(nowTz, cfg.tz);
     const events = this.analyticsService.analyticsStore.getItem('events', todayISO) || [];
     let acceptedToday = false;
-    
-    // Find if a pick for today was accepted for this rotation
     for (const e of events) {
       if (e.type === 'pick_accepted' && e.data.channelId === channel && e.data.name === name) {
         acceptedToday = true;
         break;
       }
     }
-    
     if (acceptedToday) {
       console.log(`[INFO] Skipping pick for ${name} in ${channel} - pick already accepted today`);
       return;
     }
-
-    const cfg = this.configStore.getItem(channel, name);
     const turn = getNextUser(this.queueStore, channel, name, cfg);
-
     if (!turn) return; // No users in the rotation.
-
-    // Use the provided pickDateOverride or default to now
-    const pickDate = pickDateOverride || new Date();
-    const dateString = pickDate.toLocaleDateString('en-US', { 
-      weekday: 'long', 
-      month: 'long', 
-      day: 'numeric' 
-    });
-    const blocks = [
-      { 
-        type: 'section', 
-        text: { type: 'mrkdwn', text: `*${name}*: It's your turn, <@${turn.user}>!\n*Date*: ${dateString}` }
-      },
-      { 
-        type: 'actions', 
-        block_id: `dill_confirm::${name}`, 
-        elements: [
-          { type: 'button', text: { type: 'plain_text', text: 'Accept' }, style: 'primary', action_id: 'accept' },
-          { type: 'button', text: { type: 'plain_text', text: 'Skip' }, style: 'danger', action_id: 'skip' }
-        ]
-      }
-    ];
-
+    // Use the provided pickDateOverride or default to now (in rotation tz)
+    const pickDate = pickDateOverride || DateTime.now().setZone(cfg.tz).toJSDate();
+    const { buildPickBlocks } = require('./utils/slackHelpers');
+    const blocks = buildPickBlocks(name, turn.user, cfg.tz);
     try {
       await this.app.client.conversations.join({ channel });
     } catch (e) {
       console.warn(`[WARN] Could not join channel ${channel}. This is expected in DMs. Error: ${e.data?.error || e.message}`);
     }
-    
     try {
       const response = await slackApiCall(this.app.client.chat.postMessage, {
         channel,
         text: `A new rotation pick for ${name}`,
         blocks
       });
-
       // Set timeout for this pick if configured
       this.timeoutService.setTimeoutForPick(
         channel, 
@@ -974,29 +1026,64 @@ class DillBot {
    * Starts the bot and all background services.
    */
   async start() {
-    // Start the Slack app
-    await this.app.start();
-    console.log('⚡️ Dill Bot is running!');
-    
-    // Start HTTP server for Heroku compatibility
-    this.startHttpServer();
-    
-    this.scheduleAll();
-    this.timeoutService.startTimeoutReaper();
-    
-    // Start analytics cleanup
-    setInterval(() => this.analyticsService.cleanupAnalytics(), 24 * 60 * 60 * 1000); // Daily
-    console.log('📈 Analytics cleanup is active.');
-    
-    // Log startup information
-    const activeJobs = this.schedulerService.getActiveJobCount();
-    const memoryUsage = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
-    console.log(`📊 Health check: Bot is healthy and ready`);
-    console.log(`📊 Active scheduled jobs: ${activeJobs}`);
-    console.log(`📊 Memory usage: ${memoryUsage}MB`);
-    
-    // Set up graceful shutdown
-    this.setupGracefulShutdown();
+    try {
+      // Start the Slack app with retry logic
+      await this.startWithRetry();
+      console.log('⚡️ Dill Bot is running!');
+      
+      // Start HTTP server for Heroku compatibility
+      this.startHttpServer();
+      
+      this.scheduleAll();
+      this.timeoutService.startTimeoutReaper();
+      
+      // Start analytics cleanup
+      setInterval(() => this.analyticsService.cleanupAnalytics(), 24 * 60 * 60 * 1000); // Daily
+      console.log('📈 Analytics cleanup is active.');
+      
+      // Start connection health monitoring
+      setInterval(() => this.checkConnectionHealth(), 5 * 60 * 1000); // Every 5 minutes
+      console.log('🔍 Connection health monitoring is active.');
+      
+      // Log startup information
+      const activeJobs = this.schedulerService.getActiveJobCount();
+      const memoryUsage = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
+      console.log(`📊 Health check: Bot is healthy and ready`);
+      console.log(`📊 Active scheduled jobs: ${activeJobs}`);
+      console.log(`📊 Memory usage: ${memoryUsage}MB`);
+      
+      // Set up graceful shutdown
+      this.setupGracefulShutdown();
+    } catch (error) {
+      console.error('[ERROR] Failed to start Dill Bot:', error);
+      process.exit(1);
+    }
+  }
+
+  /**
+   * Starts the Slack app with retry logic for connection issues.
+   */
+  async startWithRetry(maxRetries = 5, retryDelay = 5000) {
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        console.log(`[INFO] Starting Slack app (attempt ${attempt}/${maxRetries})...`);
+        await this.app.start();
+        console.log('[INFO] Slack app started successfully');
+        return;
+      } catch (error) {
+        console.error(`[ERROR] Failed to start Slack app (attempt ${attempt}/${maxRetries}):`, error.message);
+        
+        if (attempt === maxRetries) {
+          throw new Error(`Failed to start Slack app after ${maxRetries} attempts: ${error.message}`);
+        }
+        
+        console.log(`[INFO] Retrying in ${retryDelay / 1000} seconds...`);
+        await new Promise(resolve => setTimeout(resolve, retryDelay));
+        
+        // Increase delay for next attempt (exponential backoff)
+        retryDelay = Math.min(retryDelay * 1.5, 30000);
+      }
+    }
   }
 
   /**
@@ -1021,16 +1108,18 @@ class DillBot {
       if (req.url === '/health' || req.url === '/') {
         const activeJobs = this.schedulerService.getActiveJobCount();
         const memoryUsage = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
+        const connectionStatus = this.getConnectionStatus();
         
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
-          status: 'healthy',
+          status: connectionStatus.connected ? 'healthy' : 'degraded',
           service: 'dill-bot',
           timestamp: new Date().toISOString(),
           uptime: process.uptime(),
           memory: `${memoryUsage}MB`,
           activeJobs: activeJobs,
-          message: 'Dill Bot is running and healthy!'
+          connection: connectionStatus,
+          message: connectionStatus.connected ? 'Dill Bot is running and healthy!' : 'Dill Bot is running but connection is down'
         }));
       } else {
         res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -1069,6 +1158,85 @@ class DillBot {
 
     process.on('SIGINT', () => shutdown('SIGINT'));
     process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+    // Add global error handlers to prevent crashes
+    process.on('uncaughtException', (error) => {
+      console.error('[FATAL] Uncaught Exception:', error);
+      console.error('[FATAL] Stack trace:', error.stack);
+      
+      // If it's a WebSocket state machine error, log it but don't crash
+      if (error.message && error.message.includes('Unhandled event')) {
+        console.error('[FATAL] WebSocket state machine error detected - attempting graceful recovery');
+        // Don't exit immediately, let the app try to recover
+        return;
+      }
+      
+      // For other uncaught exceptions, exit after a delay
+      setTimeout(() => {
+        console.error('[FATAL] Exiting due to uncaught exception');
+        process.exit(1);
+      }, 5000);
+    });
+
+    process.on('unhandledRejection', (reason, promise) => {
+      console.error('[FATAL] Unhandled Rejection at:', promise, 'reason:', reason);
+      
+      // Don't exit for unhandled rejections, just log them
+      console.error('[FATAL] This is likely a WebSocket connection issue that will be handled by retry logic');
+    });
+  }
+
+  /**
+   * Checks if the Slack connection is healthy.
+   */
+  isConnectionHealthy() {
+    if (!this.socketReceiver || !this.socketReceiver.client) {
+      return false;
+    }
+    
+    // Check if the WebSocket is connected
+    return this.socketReceiver.client.connected;
+  }
+
+  /**
+   * Gets connection status information.
+   */
+  getConnectionStatus() {
+    if (!this.socketReceiver || !this.socketReceiver.client) {
+      return { connected: false, status: 'No socket receiver' };
+    }
+    
+    return {
+      connected: this.socketReceiver.client.connected,
+      status: this.socketReceiver.client.connected ? 'Connected' : 'Disconnected',
+      url: this.socketReceiver.client.url || 'Unknown'
+    };
+  }
+
+  /**
+   * Checks connection health and logs any issues.
+   */
+  checkConnectionHealth() {
+    const status = this.getConnectionStatus();
+    
+    if (!status.connected) {
+      console.warn(`[WARN] Slack connection is down: ${status.status}`);
+      
+      // Log additional details if available
+      if (this.socketReceiver && this.socketReceiver.client) {
+        const client = this.socketReceiver.client;
+        console.warn(`[WARN] Connection details:`, {
+          url: client.url,
+          readyState: client.readyState,
+          connected: client.connected
+        });
+      }
+    } else {
+      // Log successful health check occasionally (every 10th check = every 50 minutes)
+      if (Math.random() < 0.1) {
+        console.log('[INFO] Slack connection health check: OK');
+      }
+    }
   }
 }
 

@@ -5,6 +5,8 @@
  * rate limiting, and other Slack-related utilities.
  */
 
+const { formatDateTz } = require('./dateHelpers');
+
 /**
  * A hardened Slack API call wrapper with retry mechanism.
  * Provides consistent error handling and logging for all Slack API calls.
@@ -92,15 +94,9 @@ class RateLimiter {
  * const blocks = buildPickBlocks('On-Call', 'U123');
  * // Returns blocks for a message with Accept/Skip buttons
  */
-function buildPickBlocks(rotationName, userId) {
-  const dateString = new Date().toLocaleDateString('en-US', { 
-    weekday: 'long', 
-    month: 'long', 
-    day: 'numeric' 
-  });
-  
+function buildPickBlocks(rotationName, userId, tz) {
+  const dateString = formatDateTz(new Date(), tz);
   const text = `*${rotationName}*: It's your turn, <@${userId}>!\n*Date*: ${dateString}`;
-  
   return [
     { 
       type: 'section', 

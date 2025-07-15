@@ -131,6 +131,16 @@
     "test": [
       [
         {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
           "user": "U09516WPPQS",
           "isDeferred": false
         },
@@ -149,8 +159,40 @@
           "isDeferred": false
         },
         {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
           "user": "U09516WPPQS",
           "isDeferred": false
+        }
+      ]
+    ]
+  },
+  "C094VF5KSJX": {
+    "Sweep": [
+      [
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": true
         }
       ],
       [
@@ -160,6 +202,10 @@
         },
         {
           "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
           "isDeferred": false
         }
       ]
