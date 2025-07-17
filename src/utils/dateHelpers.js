@@ -65,8 +65,8 @@ function getNextOccurrences(config, count, startDate) {
 
   const [hour, minute] = config.time.split(':');
   const daysOfWeek = config.days.map(day => WEEKDAY_MAP[day]);
-  const rotationStartDate = new Date(config.startDate);
-  const startWeek = getWeekNumber(rotationStartDate);
+  const anchorDate = config.startFromDate ? new Date(config.startFromDate) : new Date(config.startDate);
+  const startWeek = getWeekNumber(anchorDate);
   const frequencyInterval = config.frequency === 'fortnightly' ? 2 : config.frequency === 'monthly' ? 4 : 1;
 
   let currentDate = startDate ? new Date(startDate) : new Date();

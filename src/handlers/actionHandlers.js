@@ -7,6 +7,7 @@
 
 const { slackApiCall } = require('../utils/slackHelpers');
 const { handleUserSkip, handleFutureSkip } = require('../utils/rotationHelpers');
+const { formatDateTz } = require('../utils/dateHelpers');
 
 /**
  * Action handler class for managing all Slack action responses.
@@ -133,6 +134,8 @@ class ActionHandlers {
     const pickState = this.bot.timeoutService.getPickData(channelId, messageTs);
     if (!pickState) return;
     const { name, user } = pickState;
+    // Get rotation config for timezone
+    const cfg = this.bot.configStore.getItem(channelId, name) || {};
     const date = new Date();
     const dateISO = date.toISOString().split('T')[0];
 
@@ -147,11 +150,8 @@ class ActionHandlers {
       ...pickState // optionally include all pickState fields for debugging
     });
   
-    const dateString = date.toLocaleDateString('en-US', { 
-      weekday: 'long', 
-      month: 'long', 
-      day: 'numeric' 
-    });
+    // Use rotation timezone for display
+    const dateString = formatDateTz(date, cfg.tz);
   
     // Clean up the state so the buttons can't be used again
     this.bot.timeoutService.removePickTimeout(channelId, messageTs);
@@ -163,6 +163,9 @@ class ActionHandlers {
       text: `Rotation ${name} accepted.`,
       blocks: [{ type: 'section', text: { type: 'mrkdwn', text: newText } }]
     });
+
+    // Create backup after pick acceptance
+    await this.bot.createBackup();
   }
 
   /**
@@ -194,25 +197,19 @@ class ActionHandlers {
       text: `*${name}*: <@${responder}> skipped <@${skippedUser}>. Moving to the next person.`
     });
 
-    // Update the original message for the new user
-    const dateString = new Date().toLocaleDateString('en-US', { 
-      weekday: 'long', 
-      month: 'long', 
-      day: 'numeric' 
-    });
-    const newPickText = `*${name}*: <@${nextTurn.user}>!\n*Date*: ${dateString}`;
-    
+    // Use rotation timezone for display
+    const { DateTime } = require('luxon');
+    const { buildPickBlocks } = require('../utils/slackHelpers');
+    const pickDate = DateTime.now().setZone(cfg.tz).toJSDate();
+    const now = DateTime.now().setZone(cfg.tz);
+    const pickDateTz = DateTime.fromJSDate(pickDate).setZone(cfg.tz);
+    const expired = pickDateTz < now;
+    const blocks = buildPickBlocks(name, nextTurn.user, cfg.tz, pickDate, expired);
     await client.chat.update({
       channel: channelId,
       ts: messageTs,
       text: `A new rotation pick for ${name}`,
-      blocks: [
-        { type: 'section', text: { type: 'mrkdwn', text: newPickText } },
-        { type: 'actions', block_id: `dill_confirm::${name}`, elements: [
-          { type: 'button', text: { type: 'plain_text', text: 'Accept' }, style: 'primary', action_id: 'accept' },
-          { type: 'button', text: { type: 'plain_text', text: 'Skip' }, style: 'danger', action_id: 'skip' }
-        ]}
-      ]
+      blocks
     });
 
     // Update the state store to point this message to the new user
@@ -222,6 +219,9 @@ class ActionHandlers {
       { name, user: nextTurn.user }, 
       cfg.timeout
     );
+
+    // Create backup after all UI updates
+    await this.bot.createBackup();
   }
 
   /**
@@ -301,6 +301,8 @@ class ActionHandlers {
           console.error('[ERROR] Failed to update modal view:', viewError);
         }
       }
+      // Create backup after all UI updates
+      await this.bot.createBackup();
     } catch (error) {
       console.error('[ERROR] Handling future_skip action:', error);
       // Send a user-friendly error message
@@ -379,6 +381,18 @@ class ActionHandlers {
     const frequency = v.frequency_block.frequency_select.selected_option?.value || 'weekly';
     const tzValue = v.schedule_tz.tz_select.selected_option?.value || 'Etc/GMT+0';
     const timeoutValue = v.timeout_block.timeout_input.value;
+
+    // Extract Start From Date (optional)
+    let startFromDate = v.start_from_date_block?.start_from_date_input?.selected_date;
+    if (startFromDate) {
+      // Convert YYYY-MM-DD to ISO string at midnight UTC
+      startFromDate = new Date(startFromDate + 'T00:00:00.000Z').toISOString();
+    } else if (oldCfg?.startFromDate) {
+      startFromDate = oldCfg.startFromDate;
+    } else {
+      // Default to today
+      startFromDate = new Date().toISOString();
+    }
     
     let timeout = null;
     if (timeoutValue && !isNaN(parseInt(timeoutValue))) {
@@ -404,6 +418,7 @@ class ActionHandlers {
       timeout, 
       frequency,
       show_full_cycle: displayOpts.includes('show_full_cycle'),
+      startFromDate,
       startDate: oldCfg?.startDate || new Date().toISOString()
     };
 
@@ -462,6 +477,9 @@ class ActionHandlers {
     this.bot.configStore.save();
     this.bot.queueStore.save();
     
+    // Create backup after data changes
+    await this.bot.createBackup();
+    
     this.bot.scheduleAll();
 
     // Update the modal view
@@ -512,6 +530,9 @@ class ActionHandlers {
     // Clean up all rotation-related data
     this.bot.cleanupRotationData(channel, name);
 
+    // Create backup after deletion
+    await this.bot.createBackup();
+
     // Update the original overview modal
     try {
       const newBlocks = await this.bot.buildRotationsViewBlocks(channel);
@@ -532,7 +553,7 @@ class ActionHandlers {
       } else if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'hash_conflict') {
         console.warn('[WARN] Hash conflict when updating modal view after rotation deletion - view may have been modified by user.');
       } else {
-        console.error("[ERROR] Couldn't update view after deletion:", viewError.data?.error || viewError.message);
+        console.error("[ERROR] Couldn't update view:", viewError.data?.error || viewError.message);
       }
     }
   }

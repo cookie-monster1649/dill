@@ -1,13 +1,13 @@
 {
   "C094XV7L6F5": {
-    "Retro": [
+    "Test": [
       [
         {
-          "user": "U09501PF30V",
+          "user": "USLACKBOT",
           "isDeferred": false
         },
         {
-          "user": "USLACKBOT",
+          "user": "U09501PF30V",
           "isDeferred": false
         },
         {
@@ -17,11 +17,11 @@
       ],
       [
         {
-          "user": "U09516WPPQS",
+          "user": "USLACKBOT",
           "isDeferred": false
         },
         {
-          "user": "USLACKBOT",
+          "user": "U09516WPPQS",
           "isDeferred": false
         },
         {
@@ -36,6 +36,52 @@
         },
         {
           "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        }
+      ]
+    ]
+  },
+  "C094VF5KSJX": {
+    "Test": [
+      [
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
           "isDeferred": false
         },
         {
@@ -44,92 +90,12 @@
         }
       ]
     ],
-    "Sweep": [
+    "T2": [
       [
         {
           "user": "U09501PF30V",
           "isDeferred": false
-        }
-      ],
-      [
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
         },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": true
-        }
-      ],
-      [
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        }
-      ]
-    ]
-  },
-  "C0952CNHSA1": {
-    "Next": [
-      [
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        }
-      ],
-      [
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        }
-      ],
-      [
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        }
-      ]
-    ]
-  },
-  "C09501PRB4M": {
-    "test": [
-      [
         {
           "user": "USLACKBOT",
           "isDeferred": false
@@ -141,39 +107,15 @@
       ],
       [
         {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        }
-      ],
-      [
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
           "user": "U09501PF30V",
           "isDeferred": false
         },
         {
           "user": "U09516WPPQS",
           "isDeferred": false
-        }
-      ]
-    ]
-  },
-  "C094VF5KSJX": {
-    "Sweep": [
-      [
+        },
         {
-          "user": "U09501PF30V",
+          "user": "USLACKBOT",
           "isDeferred": false
         }
       ],
@@ -188,24 +130,6 @@
         },
         {
           "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": true
-        }
-      ],
-      [
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
           "isDeferred": false
         }
       ]

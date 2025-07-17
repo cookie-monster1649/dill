@@ -1,0 +1,487 @@
+/**
+ * Persistent Storage Service using Slack Channels
+ * 
+ * This service provides persistent storage by posting database dumps to a dedicated
+ * Slack channel and loading from the most recent post on startup.
+ * 
+ * The service creates a comprehensive database dump containing all rotation data,
+ * configurations, state information, and analytics data in a structured format.
+ */
+
+const { slackApiCall } = require('../utils/slackHelpers');
+const crypto = require('crypto');
+
+/**
+ * Persistent Storage Service class for Slack-based data persistence.
+ */
+class PersistentStorageService {
+  /**
+   * Creates a new PersistentStorageService instance.
+   * @param {object} slackClient - The Slack client instance
+   * @param {string} storageChannelId - The Slack channel ID for storage
+   * @param {object} stores - Object containing all data stores
+   * @param {object} config - Application configuration
+   */
+  constructor(slackClient, storageChannelId, stores, config) {
+    this.slackClient = slackClient;
+    
+    // Validate channel ID format
+    if (!storageChannelId || !storageChannelId.match(/^C[A-Z0-9]{9,}$/)) {
+      throw new Error('Invalid storage channel ID format. Must start with "C" followed by 9+ characters.');
+    }
+    
+    this.storageChannelId = storageChannelId;
+    this.stores = stores;
+    this.config = config;
+    this.lastBackupTimestamp = null;
+  }
+
+  /**
+   * Creates a comprehensive database dump containing all bot data.
+   * 
+   * @returns {object} Complete database state
+   */
+  createDatabaseDump() {
+    const timestamp = new Date().toISOString();
+    const dump = {
+      version: '1.0',
+      timestamp: timestamp,
+      schema: {
+        configs: 'Channel -> Rotation Name -> Configuration',
+        rotations: 'Channel -> Rotation Name -> Queue/Cycles',
+        activestate: 'Channel -> Message TS -> Pick State',
+        analytics: 'Date -> Events Array'
+      },
+      data: {
+        configs: this.stores.configStore.data || {},
+        rotations: this.stores.queueStore.data || {},
+        activestate: this.stores.stateStore.data || {},
+        analytics: this.stores.analyticsService?.analyticsStore.data || {}
+      },
+      metadata: {
+        totalChannels: Object.keys(this.stores.configStore.data || {}).length,
+        totalRotations: this.countTotalRotations(),
+        totalActivePicks: this.countActivePicks(),
+        totalAnalyticsEvents: this.countTotalAnalyticsEvents()
+      }
+    };
+
+    return dump;
+  }
+
+  /**
+   * Counts the total number of rotations across all channels.
+   * 
+   * @returns {number} Total rotation count
+   */
+  countTotalRotations() {
+    const configs = this.stores.configStore.data || {};
+    let count = 0;
+    for (const channelId in configs) {
+      count += Object.keys(configs[channelId] || {}).length;
+    }
+    return count;
+  }
+
+  /**
+   * Counts the total number of active picks across all channels.
+   * 
+   * @returns {number} Total active picks count
+   */
+  countActivePicks() {
+    const activestate = this.stores.stateStore.data || {};
+    let count = 0;
+    for (const channelId in activestate) {
+      count += Object.keys(activestate[channelId] || {}).length;
+    }
+    return count;
+  }
+
+  /**
+   * Counts the total number of analytics events.
+   * 
+   * @returns {number} Total analytics events count
+   */
+  countTotalAnalyticsEvents() {
+    const analytics = this.stores.analyticsService?.analyticsStore.data || {};
+    let count = 0;
+    for (const date in analytics.events || {}) {
+      count += (analytics.events[date] || []).length;
+    }
+    return count;
+  }
+
+  /**
+   * Creates a compact backup representation that fits in a single Slack block.
+   * 
+   * @param {object} dump - The full database dump
+   * @returns {string} Compact backup text
+   */
+  createCompactBackup(dump) {
+    const { data, metadata } = dump;
+    
+    // Create a compact summary
+    let summary = `*📊 Database Summary*\n`;
+    summary += `• Channels: ${metadata.totalChannels}\n`;
+    summary += `• Rotations: ${metadata.totalRotations}\n`;
+    summary += `• Active Picks: ${metadata.totalActivePicks}\n`;
+    summary += `• Analytics Events: ${metadata.totalAnalyticsEvents}\n\n`;
+    
+    // Add channel breakdown
+    summary += `*📋 Channel Breakdown*\n`;
+    const configs = data.configs || {};
+    for (const channelId in configs) {
+      const channelConfigs = configs[channelId] || {};
+      const rotationCount = Object.keys(channelConfigs).length;
+      const activePicks = (data.activestate?.[channelId] || {});
+      const activePickCount = Object.keys(activePicks).length;
+      
+      summary += `• <#${channelId}>: ${rotationCount} rotations, ${activePickCount} active picks\n`;
+    }
+    
+    // Add recent analytics summary (last 7 days)
+    summary += `\n*📈 Recent Activity (7 days)*\n`;
+    const analytics = data.analytics || {};
+    const events = analytics.events || {};
+    const recentDates = Object.keys(events).sort().slice(-7);
+    
+    if (recentDates.length > 0) {
+      for (const date of recentDates) {
+        const dayEvents = events[date] || [];
+        const eventCount = dayEvents.length;
+        if (eventCount > 0) {
+          summary += `• ${date}: ${eventCount} events\n`;
+        }
+      }
+    } else {
+      summary += `• No recent activity\n`;
+    }
+    
+    // Add compressed data hash for integrity checking
+    const dataHash = this.createDataHash(data);
+    summary += `\n*🔐 Data Integrity*\n`;
+    summary += `• Hash: \`${dataHash}\`\n`;
+    summary += `• Timestamp: ${dump.timestamp}\n`;
+    
+    // Ensure we stay within Slack's limit
+    if (summary.length > 2800) {
+      summary = summary.substring(0, 2797) + '...';
+    }
+    
+    return summary;
+  }
+
+  /**
+   * Creates a hash of the data for integrity checking.
+   * 
+   * @param {object} data - The data to hash
+   * @returns {string} Hash string
+   */
+  createDataHash(data) {
+    const dataString = JSON.stringify(data);
+    let hash = 0;
+    for (let i = 0; i < dataString.length; i++) {
+      const char = dataString.charCodeAt(i);
+      hash = ((hash << 5) - hash) + char;
+      hash = hash & hash; // Convert to 32-bit integer
+    }
+    return Math.abs(hash).toString(16).padStart(8, '0');
+  }
+
+  /**
+   * Splits a string into chunks of specified size.
+   * @param {string} str - The string to split
+   * @param {number} size - The size of each chunk
+   * @returns {Array<string>} Array of string chunks
+   */
+  splitJsonForSlack(str, size = 2900) {
+    const chunks = [];
+    for (let i = 0; i < str.length; i += size) {
+      chunks.push(str.slice(i, i + size));
+    }
+    return chunks;
+  }
+
+  /**
+   * Posts the complete database dump to the storage channel, split across multiple messages if needed.
+   * @returns {Promise<object[]>} The posted message results
+   */
+  async backupToSlack() {
+    try {
+      const dump = this.createDatabaseDump();
+      const dumpJson = JSON.stringify(dump, null, 2);
+      const backupId = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const timestamp = new Date().toISOString();
+      const chunks = this.splitJsonForSlack(dumpJson);
+      const totalParts = chunks.length;
+      const results = [];
+
+      for (let i = 0; i < totalParts; i++) {
+        const isFirst = i === 0;
+        const meta = `backup_id:${backupId} part:${i+1}/${totalParts} timestamp:${timestamp}`;
+        let textBlock = '';
+        if (isFirst) {
+          // Add summary to the first message
+          textBlock = this.createCompactBackup(dump) + '\n```' + chunks[i] + '```';
+        } else {
+          textBlock = '```' + chunks[i] + '```';
+        }
+        const result = await slackApiCall(this.slackClient.chat.postMessage, {
+          channel: this.storageChannelId,
+          text: `Dill Bot Database Backup (${meta})`,
+          blocks: [
+            {
+              type: 'section',
+              text: {
+                type: 'mrkdwn',
+                text: textBlock
+              }
+            }
+          ]
+        });
+        results.push(result);
+      }
+      this.lastBackupTimestamp = timestamp;
+      console.log(`[INFO] Database backup posted to Slack channel ${this.storageChannelId} in ${totalParts} parts (backup_id: ${backupId})`);
+      return results;
+    } catch (error) {
+      console.error('[ERROR] Failed to backup database to Slack:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Loads the most recent full database backup from the storage channel.
+   * @returns {Promise<object|null>} The database dump or null if not found
+   */
+  async loadFromSlack() {
+    try {
+      // Get the most recent 100 messages from the storage channel
+      const result = await slackApiCall(this.slackClient.conversations.history, {
+        channel: this.storageChannelId,
+        limit: 100
+      });
+      if (!result.messages || result.messages.length === 0) {
+        console.log('[INFO] No previous database backups found in Slack channel');
+        return null;
+      }
+      // Find all backup messages with a backup_id
+      const backupMessages = result.messages
+        .map(msg => {
+          // Fix regex: escape the / as \/
+          const metaMatch = msg.text && msg.text.match(/backup_id:([\w\d_]+) part:(\d+)\/(\d+) timestamp:([\d\-T:.Z]+)/);
+          if (metaMatch) {
+            return {
+              backup_id: metaMatch[1],
+              part: parseInt(metaMatch[2]),
+              total: parseInt(metaMatch[3]),
+              timestamp: metaMatch[4],
+              msg
+            };
+          }
+          return null;
+        })
+        .filter(Boolean);
+      if (backupMessages.length === 0) {
+        console.log('[INFO] No valid database backup found in Slack channel');
+        return null;
+      }
+      // Group by backup_id, pick the latest
+      const grouped = {};
+      for (const b of backupMessages) {
+        if (!grouped[b.backup_id]) grouped[b.backup_id] = [];
+        grouped[b.backup_id].push(b);
+      }
+      // Find the backup_id with the latest timestamp
+      const latestBackupId = Object.values(grouped)
+        .sort((a, b) => b[0].timestamp.localeCompare(a[0].timestamp))[0][0].backup_id;
+      const parts = grouped[latestBackupId];
+      // Sort by part number
+      parts.sort((a, b) => a.part - b.part);
+      // Reassemble the JSON
+      let fullJson = '';
+      for (const part of parts) {
+        // Extract the JSON chunk from the block
+        const blocks = part.msg.blocks || [];
+        for (const block of blocks) {
+          if (block.type === 'section' && block.text && block.text.text) {
+            const match = block.text.text.match(/```([\s\S]+?)```/);
+            if (match) {
+              fullJson += match[1];
+            }
+          }
+        }
+      }
+      if (!fullJson.trim()) {
+        console.log('[WARN] Could not extract JSON data from backup messages');
+        return null;
+      }
+      const dump = JSON.parse(fullJson);
+      console.log(`[INFO] Loaded database backup from Slack (timestamp: ${dump.timestamp})`);
+      return dump;
+    } catch (error) {
+      console.error('[ERROR] Failed to load database from Slack:', error);
+      return null;
+    }
+  }
+
+
+
+  /**
+   * Extracts backup information from a compact backup message.
+   * 
+   * @param {object} message - The Slack message object
+   * @returns {object|null} The backup info or null
+   */
+  extractBackupInfo(message) {
+    if (!message.blocks) return null;
+    
+    for (const block of message.blocks) {
+      if (block.type === 'section' && block.text && block.text.text) {
+        const text = block.text.text;
+        
+        // Extract timestamp from the text
+        const timestampMatch = text.match(/Timestamp: (.+)/);
+        const hashMatch = text.match(/Hash: `([a-f0-9]+)`/);
+        
+        if (timestampMatch && hashMatch) {
+          return {
+            timestamp: timestampMatch[1],
+            dataHash: hashMatch[1],
+            type: 'compact',
+            message: text
+          };
+        }
+      }
+    }
+    
+    return null;
+  }
+
+  /**
+   * Restores the database from a backup dump.
+   * 
+   * @param {object} dump - The database dump object
+   */
+  restoreFromDump(dump) {
+    try {
+      if (!dump) {
+        console.warn('[WARN] Invalid database dump format');
+        return false;
+      }
+
+      // Handle compact backup format (read-only)
+      if (dump.type === 'compact') {
+        console.log('[INFO] Compact backup found - this is a summary only, cannot restore full data');
+        console.log('[INFO] Backup summary:', dump.message);
+        this.lastBackupTimestamp = dump.timestamp;
+        return true;
+      }
+
+      // Handle full backup format
+      if (!dump.data) {
+        console.warn('[WARN] Invalid database dump format - missing data');
+        return false;
+      }
+
+      // Restore each store
+      if (dump.data.configs) {
+        this.stores.configStore.data = dump.data.configs;
+        this.stores.configStore.save();
+        console.log('[INFO] Restored configs store');
+      }
+
+      if (dump.data.rotations) {
+        this.stores.queueStore.data = dump.data.rotations;
+        this.stores.queueStore.save();
+        console.log('[INFO] Restored rotations store');
+      }
+
+      if (dump.data.activestate) {
+        this.stores.stateStore.data = dump.data.activestate;
+        this.stores.stateStore.save();
+        console.log('[INFO] Restored activestate store');
+      }
+
+      if (dump.data.analytics && this.stores.analyticsService) {
+        this.stores.analyticsService.analyticsStore.data = dump.data.analytics;
+        this.stores.analyticsService.analyticsStore.save();
+        console.log('[INFO] Restored analytics store');
+      }
+
+      this.lastBackupTimestamp = dump.timestamp;
+      console.log(`[INFO] Database restored from backup (timestamp: ${dump.timestamp})`);
+      return true;
+
+    } catch (error) {
+      console.error('[ERROR] Failed to restore database from dump:', error);
+      return false;
+    }
+  }
+
+  /**
+   * Initializes the storage channel and loads the most recent backup.
+   * 
+   * @returns {Promise<boolean>} True if backup was loaded successfully
+   */
+  async initialize() {
+    try {
+      console.log('[INFO] Initializing persistent storage service...');
+      
+      // Try to load the most recent backup
+      const backup = await this.loadFromSlack();
+      
+      if (backup) {
+        const restored = this.restoreFromDump(backup);
+        if (restored) {
+          console.log('[INFO] Database restored from Slack backup');
+          return true;
+        }
+      }
+      
+      console.log('[INFO] No valid backup found, starting with fresh database');
+      return false;
+      
+    } catch (error) {
+      console.error('[ERROR] Failed to initialize persistent storage:', error);
+      return false;
+    }
+  }
+
+  /**
+   * Creates a backup and posts it to Slack.
+   * This should be called whenever important data changes.
+   * 
+   * @returns {Promise<boolean>} True if backup was successful
+   */
+  async createBackup() {
+    try {
+      await this.backupToSlack();
+      return true;
+    } catch (error) {
+      console.error('[ERROR] Failed to create backup:', error);
+      
+      // Log specific error details for debugging
+      if (error.code === 'slack_webapi_platform_error') {
+        console.error('[ERROR] Slack API error details:', error.data);
+      }
+      
+      return false;
+    }
+  }
+
+  /**
+   * Gets backup statistics.
+   * 
+   * @returns {object} Backup statistics
+   */
+  getBackupStats() {
+    return {
+      lastBackupTimestamp: this.lastBackupTimestamp,
+      storageChannelId: this.storageChannelId,
+      isInitialized: !!this.slackClient
+    };
+  }
+}
+
+module.exports = PersistentStorageService; 

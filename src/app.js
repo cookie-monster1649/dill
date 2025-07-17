@@ -16,6 +16,7 @@ const NestedStore = require('./stores/NestedStore');
 const AnalyticsService = require('./services/analyticsService');
 const SchedulerService = require('./services/schedulerService');
 const TimeoutService = require('./services/timeoutService');
+const PersistentStorageService = require('./services/persistentStorageService');
 const { 
   slackApiCall, 
   RateLimiter, 
@@ -47,6 +48,7 @@ const config = require('../config');
  * - Scheduling
  * - Timeout management
  * - Analytics tracking
+ * - Persistent storage via Slack channels
  */
 class DillBot {
   /**
@@ -80,6 +82,9 @@ class DillBot {
     
     // Generate timezone options once
     this.timezoneOptions = generateTimezoneOptions();
+    
+    // Initialize persistent storage service (will be set up after Slack client is ready)
+    this.persistentStorageService = null;
   }
 
   /**
@@ -153,6 +158,7 @@ class DillBot {
     this.app.view('dill_select', this.actionHandlers.handleViewSubmission.bind(this.actionHandlers));
     this.app.view('dill_new', this.actionHandlers.handleRotationFormSubmission.bind(this.actionHandlers));
     this.app.view('delete_rotation_confirm', this.actionHandlers.handleDeleteConfirmation.bind(this.actionHandlers));
+    this.app.view('delete_backup_confirm', this.handleDeleteBackupConfirm.bind(this));
     
     // Action handlers
     this.app.action('create_new', this.actionHandlers.handleCreateNewAction.bind(this.actionHandlers));
@@ -188,6 +194,12 @@ class DillBot {
         break;
       case 'me':
         await this.handleMeCommand(client, body, channel);
+        break;
+      case 'restore-backup':
+        await this.handleRestoreBackupCommand(client, body, channel);
+        break;
+      case 'delete-backup':
+        await this.handleDeleteBackupCommand(client, body, channel);
         break;
       default:
         if (text) {
@@ -239,6 +251,9 @@ class DillBot {
     
     this.queueStore.setItem(channel, rotationName, newSchedule);
     this.queueStore.save();
+    
+    // Create backup after reset
+    await this.createBackup();
     
     const newOrder = newSchedule[0].map((turn, i) => `${i+1}. <@${turn.user}>`).join('\n');
     return client.chat.postEphemeral({
@@ -350,7 +365,8 @@ class DillBot {
           text: `Manually starting rotation *${rotationName}*...`
         });
       }
-      return this.startPick(channel, rotationName, today);
+      const result = await this.startPick(channel, rotationName, today);
+      return result;
     } else {
       return client.chat.postEphemeral({
         channel, 
@@ -376,7 +392,7 @@ class DillBot {
         const userIndex = flatQueue.findIndex(turn => turn.user === userId);
 
         if (userIndex !== -1) {
-          const nextOccurrences = getNextOccurrences(cfg, userIndex + 1);
+          const nextOccurrences = getNextOccurrences(cfg, userIndex + 1, cfg.startFromDate || undefined);
           if (nextOccurrences.length > userIndex) {
             const nextDate = formatDate(nextOccurrences[userIndex]);
             userScheduleText.push(`• *${name}*: Your next turn is on *${nextDate}*`);
@@ -390,6 +406,150 @@ class DillBot {
       : "You are not currently a member of any active rotations in this channel.";
 
     await client.chat.postEphemeral({ channel, user: userId, text: responseText });
+  }
+
+  /**
+   * Handles the restore-backup command.
+   */
+  async handleRestoreBackupCommand(client, body, channel) {
+    if (!this.persistentStorageService) {
+      await client.chat.postEphemeral({
+        channel,
+        user: body.user_id,
+        text: ':warning: Persistent storage is not enabled or not initialized. Cannot restore from backup.'
+      });
+      return;
+    }
+    await client.chat.postEphemeral({
+      channel,
+      user: body.user_id,
+      text: ':hourglass: Attempting to restore from the latest Slack backup...'
+    });
+    try {
+      const backup = await this.persistentStorageService.loadFromSlack();
+      if (backup) {
+        const restored = this.persistentStorageService.restoreFromDump(backup);
+        if (restored) {
+          await client.chat.postEphemeral({
+            channel,
+            user: body.user_id,
+            text: ':white_check_mark: Successfully restored from the latest Slack backup!'
+          });
+          // Optionally, re-schedule all jobs after restore
+          this.scheduleAll();
+          return;
+        }
+      }
+      await client.chat.postEphemeral({
+        channel,
+        user: body.user_id,
+        text: ':warning: No valid backup found or failed to restore from Slack.'
+      });
+    } catch (error) {
+      await client.chat.postEphemeral({
+        channel,
+        user: body.user_id,
+        text: `:x: Error restoring from backup: ${error.message}`
+      });
+    }
+  }
+
+  /**
+   * Handles the delete-backup command (shows confirmation modal).
+   */
+  async handleDeleteBackupCommand(client, body, channel) {
+    if (!this.persistentStorageService) {
+      await client.chat.postEphemeral({
+        channel,
+        user: body.user_id,
+        text: ':warning: Persistent storage is not enabled or not initialized. Cannot delete backups.'
+      });
+      return;
+    }
+    await client.views.open({
+      trigger_id: body.trigger_id,
+      view: {
+        type: 'modal',
+        callback_id: 'delete_backup_confirm',
+        private_metadata: JSON.stringify({ channel, user: body.user_id }),
+        title: { type: 'plain_text', text: 'Delete All Backups?' },
+        submit: { type: 'plain_text', text: 'Delete All' },
+        close: { type: 'plain_text', text: 'Cancel' },
+        blocks: [
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: ':warning: *Are you sure you want to delete ALL Dill backups from the backup channel?*\n\nThis action cannot be undone.' }
+          }
+        ]
+      }
+    });
+  }
+
+  /**
+   * Handles the confirmation modal for deleting all backups.
+   */
+  async handleDeleteBackupConfirm({ ack, body, view, client }) {
+    await ack();
+    let meta;
+    try {
+      meta = JSON.parse(view.private_metadata);
+    } catch {
+      meta = {};
+    }
+    const channel = meta.channel;
+    const user = meta.user;
+    if (!this.persistentStorageService) {
+      await client.chat.postEphemeral({
+        channel,
+        user,
+        text: ':warning: Persistent storage is not enabled or not initialized. Cannot delete backups.'
+      });
+      return;
+    }
+    // Notify user that deletion is starting
+    await client.chat.postEphemeral({
+      channel,
+      user,
+      text: ':hourglass: Deleting all Dill backups from the backup channel...'
+    });
+    try {
+      // Fetch all messages from the backup channel
+      const storageChannelId = this.persistentStorageService.storageChannelId;
+      let hasMore = true;
+      let cursor = undefined;
+      let deletedCount = 0;
+      while (hasMore) {
+        const result = await this.app.client.conversations.history({
+          channel: storageChannelId,
+          limit: 200,
+          cursor
+        });
+        for (const msg of result.messages) {
+          // Only delete messages posted by Dill and containing backup markers
+          if (msg.bot_id && msg.text && msg.text.includes('Dill Bot Database Backup')) {
+            try {
+              await this.app.client.chat.delete({ channel: storageChannelId, ts: msg.ts });
+              deletedCount++;
+            } catch (err) {
+              // Ignore errors for already deleted messages
+            }
+          }
+        }
+        hasMore = result.has_more;
+        cursor = result.response_metadata?.next_cursor;
+      }
+      await client.chat.postEphemeral({
+        channel,
+        user,
+        text: `:white_check_mark: Deleted ${deletedCount} Dill backup messages from the backup channel.`
+      });
+    } catch (error) {
+      await client.chat.postEphemeral({
+        channel,
+        user,
+        text: `:x: Error deleting backups: ${error.message}`
+      });
+    }
   }
 
   /**
@@ -505,6 +665,9 @@ class DillBot {
             // Generate enough pick dates for both cycles
             const numPicks = (cfg.show_full_cycle ? (currentCycle.length + nextCycle.length) : config.MAX_DISPLAY_ITEMS);
             let occurrences = getNextOccurrences(cfg, numPicks);
+            if (cfg.startFromDate) {
+              occurrences = getNextOccurrences(cfg, numPicks, cfg.startFromDate);
+            }
             // --- NEW: Find the user currently out for acceptance (pending pick) ---
             let pendingPickUser = null;
             let pendingPickIsDeferred = false;
@@ -550,17 +713,8 @@ class DillBot {
                 });
                 occIdx = 1;
               } else {
-                // Fallback: show first in queue as pending (should rarely happen)
-                const todayUser = currentCycle[0]?.user;
-                const todayIsDeferred = currentCycle[0]?.isDeferred || false;
-                displayRows.push({
-                  date: occurrences[0],
-                  user: todayUser,
-                  status: 'pending',
-                  isDeferred: todayIsDeferred,
-                  skipIndex: 0,
-                  cycle: 'current'
-                });
+                // Fallback removed: do not display anything for today if no accepted or pending pick
+                // (No displayRows.push here)
                 occIdx = 1;
               }
               todayHandled = true;
@@ -675,11 +829,128 @@ class DillBot {
   }
 
   /**
-   * Starts a rotation pick.
+   * Handles rotation form submission (create/edit).
+   */
+  async handleRotationFormSubmission({ ack, body, view, client }) {
+    await ack();
+    
+    const channel = body.channel_id;
+    const name = view.state.values.dill_new_rotation_name.dill_new_rotation_name_input.value;
+    const preName = view.state.values.dill_new_rotation_name.dill_new_rotation_name_input.value;
+    const days = view.state.values.dill_new_rotation_days.dill_new_rotation_days_input.selected_option.value;
+    const time = view.state.values.dill_new_rotation_time.dill_new_rotation_time_input.value;
+    const tz = view.state.values.dill_new_rotation_tz.dill_new_rotation_tz_input.selected_option.value;
+    const members = view.state.values.dill_new_rotation_members.dill_new_rotation_members_input.selected_users;
+    const showFullCycle = view.state.values.dill_new_rotation_show_full_cycle.dill_new_rotation_show_full_cycle_input.value;
+    const timeout = view.state.values.dill_new_rotation_timeout.dill_new_rotation_timeout_input.value;
+
+    if (!name) {
+      await client.views.update({
+        view_id: body.view.id,
+        hash: body.view.hash,
+        view: {
+          type: 'modal',
+          callback_id: 'dill_new',
+          title: { type: 'plain_text', text: 'New Rotation' },
+          close: { type: 'plain_text', text: 'Close' },
+          blocks: [
+            {
+              type: 'section',
+              text: { type: 'mrkdwn', text: 'Please enter a name for the rotation.' },
+              accessory: {
+                type: 'button',
+                text: { type: 'plain_text', text: 'Edit Rotation', emoji: true },
+                action_id: 'edit_rotation',
+                value: name // Pass the current name back to the modal
+              }
+            }
+          ]
+        }
+      });
+      return;
+    }
+
+    const cfg = this.configStore.getItem(channel, preName);
+    if (cfg) {
+      // Editing existing rotation
+      cfg.name = name;
+      cfg.days = days.split(',');
+      cfg.time = time;
+      cfg.tz = tz;
+      cfg.members = members;
+      cfg.show_full_cycle = showFullCycle === 'true';
+      cfg.timeout = parseInt(timeout);
+      this.configStore.setItem(channel, name, cfg);
+      this.configStore.save();
+      await this.openSelectModal(client, body.trigger_id, channel);
+    } else {
+      // Creating new rotation
+      const newRotation = {
+        name: name,
+        days: days.split(','),
+        time: time,
+        tz: tz,
+        members: members,
+        show_full_cycle: showFullCycle === 'true',
+        timeout: parseInt(timeout)
+      };
+      this.configStore.setItem(channel, name, newRotation);
+      this.configStore.save();
+      await this.openSelectModal(client, body.trigger_id, channel);
+    }
+
+    // After successful save, create backup
+    await this.createBackup();
+  }
+
+  /**
+   * Handles rotation deletion.
+   */
+  async handleDeleteRotation(channel, name) {
+    const cfg = this.configStore.getItem(channel, name);
+    if (!cfg) {
+      return;
+    }
+
+    // Confirm deletion
+    await this.app.client.chat.postEphemeral({
+      channel: channel,
+      user: body.user_id,
+      text: `Are you sure you want to delete *${name}*? This action cannot be undone. Type \`/dill confirm delete ${name}\` to proceed.`,
+      thread_ts: body.ts
+    });
+
+    // Handle confirmation
+    this.app.action('confirm_delete', async ({ ack, body, client }) => {
+      await ack();
+      await this.app.client.chat.postEphemeral({
+        channel: channel,
+        user: body.user_id,
+        text: `Deleting *${name}*...`,
+        thread_ts: body.ts
+      });
+      this.cleanupRotationData(channel, name);
+      await this.createBackup();
+      await this.openSelectModal(client, body.trigger_id, channel);
+    });
+
+    this.app.action('cancel_delete', async ({ ack, body, client }) => {
+      await ack();
+      await this.app.client.chat.postEphemeral({
+        channel: channel,
+        user: body.user_id,
+        text: `Deletion cancelled for *${name}*.`,
+        thread_ts: body.ts
+      });
+    });
+  }
+
+  /**
+   * Starts a pick for a rotation.
    */
   async startPick(channel, name, pickDateOverride = null) {
     const cfg = this.configStore.getItem(channel, name);
-    const { getIsoDateTz } = require('./utils/dateHelpers');
+    const { getIsoDateTz, formatDateTz } = require('./utils/dateHelpers');
     const { DateTime } = require('luxon');
     // Use rotation timezone for analytics event lookup
     const nowTz = DateTime.now().setZone(cfg.tz);
@@ -700,8 +971,12 @@ class DillBot {
     if (!turn) return; // No users in the rotation.
     // Use the provided pickDateOverride or default to now (in rotation tz)
     const pickDate = pickDateOverride || DateTime.now().setZone(cfg.tz).toJSDate();
+    // Determine if the pick is expired (pickDate < now in rotation tz)
+    const now = DateTime.now().setZone(cfg.tz);
+    const pickDateTz = DateTime.fromJSDate(pickDate).setZone(cfg.tz);
+    const expired = pickDateTz < now;
     const { buildPickBlocks } = require('./utils/slackHelpers');
-    const blocks = buildPickBlocks(name, turn.user, cfg.tz);
+    const blocks = buildPickBlocks(name, turn.user, cfg.tz, pickDate, expired);
     try {
       await this.app.client.conversations.join({ channel });
     } catch (e) {
@@ -723,10 +998,13 @@ class DillBot {
     } catch (error) {
       console.error(`[ERROR] Failed to send pick message for ${name} in ${channel}.`, error);
     }
+
+    // After successful pick creation, create backup
+    await this.createBackup();
   }
 
   /**
-   * Handles pick timeout by moving to the next person.
+   * Handles pick timeout.
    */
   async handlePickTimeout(channelId, messageTs, pick) {
     try {
@@ -748,24 +1026,19 @@ class DillBot {
       );
 
       // 3. Update the original message for the new user
-      const dateString = new Date().toLocaleDateString('en-US', {
-        weekday: 'long',
-        month: 'long',
-        day: 'numeric'
-      });
-      const newPickText = `*${pick.name}*: <@${nextTurn.user}>!\n*Date*: ${dateString}`;
-
+      // Use rotation timezone for display
+      const { DateTime } = require('luxon');
+      const { buildPickBlocks } = require('./utils/slackHelpers');
+      const pickDate = DateTime.now().setZone(cfg.tz).toJSDate();
+      const now = DateTime.now().setZone(cfg.tz);
+      const pickDateTz = DateTime.fromJSDate(pickDate).setZone(cfg.tz);
+      const expired = pickDateTz < now;
+      const blocks = buildPickBlocks(pick.name, nextTurn.user, cfg.tz, pickDate, expired);
       await slackApiCall(this.app.client.chat.update, {
         channel: channelId,
         ts: messageTs,
         text: `A new rotation pick for ${pick.name}`,
-        blocks: [
-          { type: 'section', text: { type: 'mrkdwn', text: newPickText } },
-          { type: 'actions', block_id: `dill_confirm::${pick.name}`, elements: [
-            { type: 'button', text: { type: 'plain_text', text: 'Accept' }, style: 'primary', action_id: 'accept' },
-            { type: 'button', text: { type: 'plain_text', text: 'Skip' }, style: 'danger', action_id: 'skip' }
-          ]}
-        ]
+        blocks
       });
 
       // 4. Update the state store to point this message to the new user
@@ -778,6 +1051,9 @@ class DillBot {
     } catch (error) {
       console.error(`[ERROR] Failed to handle timeout for ${pick.name}:`, error);
     }
+
+    // After successful timeout handling, create backup
+    await this.createBackup();
   }
 
   /**
@@ -1023,40 +1299,90 @@ class DillBot {
   }
 
   /**
+   * Initializes the persistent storage service after Slack client is ready.
+   */
+  async initializePersistentStorage() {
+    try {
+      // Get the storage channel ID from environment or use a default
+      const storageChannelId = process.env.DILL_STORAGE_CHANNEL_ID;
+      
+      if (!storageChannelId) {
+        console.warn('[WARN] DILL_STORAGE_CHANNEL_ID not set, persistent storage disabled');
+        return;
+      }
+
+      // Create the persistent storage service
+      this.persistentStorageService = new PersistentStorageService(
+        this.app.client,
+        storageChannelId,
+        {
+          configStore: this.configStore,
+          queueStore: this.queueStore,
+          stateStore: this.stateStore,
+          analyticsService: this.analyticsService
+        },
+        config
+      );
+
+      // Initialize and load any existing backup
+      const backupLoaded = await this.persistentStorageService.initialize();
+      
+      if (backupLoaded) {
+        console.log('[INFO] Database restored from Slack backup');
+      } else {
+        console.log('[INFO] Starting with fresh database, will create initial backup');
+        // Create initial backup
+        await this.persistentStorageService.createBackup();
+      }
+
+    } catch (error) {
+      console.error('[ERROR] Failed to initialize persistent storage:', error);
+    }
+  }
+
+  /**
+   * Creates a backup of the current database state.
+   * This should be called after any important data changes.
+   */
+  async createBackup() {
+    if (this.persistentStorageService) {
+      try {
+        await this.persistentStorageService.createBackup();
+      } catch (error) {
+        console.error('[ERROR] Failed to create backup:', error);
+      }
+    }
+  }
+
+  /**
    * Starts the bot and all background services.
    */
   async start() {
     try {
-      // Start the Slack app with retry logic
-      await this.startWithRetry();
-      console.log('⚡️ Dill Bot is running!');
+      console.log('[INFO] Starting Dill Bot...');
       
-      // Start HTTP server for Heroku compatibility
-      this.startHttpServer();
+      // Start the Slack app
+      await this.app.start();
+      console.log('[INFO] Slack app started successfully');
       
+      // Initialize persistent storage after Slack client is ready
+      await this.initializePersistentStorage();
+      
+      // Schedule all rotations
       this.scheduleAll();
-      this.timeoutService.startTimeoutReaper();
+      console.log('[INFO] All rotations scheduled');
       
-      // Start analytics cleanup
-      setInterval(() => this.analyticsService.cleanupAnalytics(), 24 * 60 * 60 * 1000); // Daily
-      console.log('📈 Analytics cleanup is active.');
-      
-      // Start connection health monitoring
-      setInterval(() => this.checkConnectionHealth(), 5 * 60 * 1000); // Every 5 minutes
-      console.log('🔍 Connection health monitoring is active.');
-      
-      // Log startup information
-      const activeJobs = this.schedulerService.getActiveJobCount();
-      const memoryUsage = Math.round(process.memoryUsage().heapUsed / 1024 / 1024);
-      console.log(`📊 Health check: Bot is healthy and ready`);
-      console.log(`📊 Active scheduled jobs: ${activeJobs}`);
-      console.log(`📊 Memory usage: ${memoryUsage}MB`);
+      // Start HTTP server for health checks
+      this.startHttpServer();
       
       // Set up graceful shutdown
       this.setupGracefulShutdown();
+      
+      console.log('[INFO] Dill Bot is ready! 🥒');
+      
     } catch (error) {
       console.error('[ERROR] Failed to start Dill Bot:', error);
-      process.exit(1);
+      throw error;
     }
   }
 

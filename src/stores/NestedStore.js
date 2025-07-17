@@ -56,12 +56,8 @@ class NestedStore {
    */
   save() {
     try {
-      // Create backup before saving
-      if (fs.existsSync(this.filePath)) {
-        const backupPath = `${this.filePath}.backup`;
-        fs.copyFileSync(this.filePath, backupPath);
-      }
-      
+      // Remove backup file creation
+      // Only write to the main file
       fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2));
     } catch (error) {
       console.error(`[ERROR] FATAL: Could not write to store file at ${this.filePath}`, error);

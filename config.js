@@ -29,6 +29,11 @@ module.exports = {
   STATE_FILE: 'activestate.json',
   ANALYTICS_FILE: 'analytics.json',
   
+  // Persistent Storage settings
+  PERSISTENT_STORAGE_ENABLED: process.env.DILL_STORAGE_CHANNEL_ID ? true : false,
+  BACKUP_INTERVAL_MINUTES: 30, // How often to create automatic backups
+  MAX_BACKUP_MESSAGE_SIZE: 40000, // Slack message size limit
+  
   // Logging
   LOG_LEVEL: process.env.LOG_LEVEL || 'INFO',
   

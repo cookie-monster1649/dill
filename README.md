@@ -66,7 +66,10 @@ The bot is controlled through a primary slash command, `/dill`, with several sub
 -   `/dill me`: Presents a private message to the user triggering the command returning rotations they're a member in and the date of the next pick for their user. 
     
 -   `/dill help`: Displays a private brief, ephemeral help message.
-    
+
+-   `/dill restore-backup`: Restores all Dill data from the most recent backup in the configured Slack backup channel. Only available if persistent storage is enabled. Notifies the user of success or failure.
+
+-   `/dill delete-backup`: Deletes all Dill backup messages from the configured Slack backup channel. Shows a confirmation modal before deleting. Only available if persistent storage is enabled. Use with caution—this action cannot be undone.
 
 ### Interactive UI & Workflow
 
@@ -165,6 +168,18 @@ Private channels:
 Public channels: 
 - Simply run the `/dill` command to get started.
 
+## Persistent Storage with Slack Channel
+
+This bot uses a Slack channel for persistent backups. Only one backup message is kept in the channel at any time.
+
+- **Set up a private channel in your workspace for backups.**
+- **Get the Channel ID** (starts with 'C').
+- **Set the environment variable `DILL_STORAGE_CHANNEL_ID` to your channel ID.**
+- **Grant your bot the `chat:write`, `chat:delete`, and `channels:history` permissions** in your Slack app configuration.
+- Each backup will update or replace the previous backup message, so the channel is never cluttered.
+
+**Note:** The channel will only ever contain the most recent backup message.
+
 ## 🏗️ Code Architecture
 
 This bot has been refactored into a modular architecture for better maintainability and readability. For detailed information about the code structure and how to work with it, see [README_MODULAR.md](README_MODULAR.md).
@@ -178,28 +193,6 @@ This bot has been refactored into a modular architecture for better maintainabil
 - **Handlers**: `src/handlers/` - Slack interaction responses
 
 This modular structure makes the code much more approachable for junior engineers while maintaining all original functionality. 
-
-## Docker
-
-The Dill Bot can be run in a Docker container for easy deployment and scalability.
-
-1. Build the Docker image:
-
-```bash
-docker build -t dill-bot .
-```
-
-2. Run the Docker container:
-
-```bash
-docker run -d --name dill-bot-container dill-bot
-```
-
-3. Check the logs:
-
-```bash
-docker logs dill-bot-container
-```
 
 ## 🔧 Troubleshooting
 
@@ -244,24 +237,4 @@ If the bot stops responding to commands:
 
 - **Memory usage** - The bot logs memory usage and will warn if it gets too high
 - **Rate limiting** - Built-in rate limiting prevents API abuse
-- **Analytics cleanup** - Old analytics data is automatically cleaned up daily
-
-4. Stop the container:
-
-```bash
-docker stop dill-bot-container
-```
-
-5. Remove the container:
-
-```bash
-docker rm dill-bot-container
-```
-
-6. Remove the image:
-
-```bash
-docker rmi dill-bot
-```
-
-The bot will automatically start when the container is run, and you can access it via the `/dill` command in your Slack workspace. 
+- **Analytics cleanup** - Old analytics data is automatically cleaned up daily 

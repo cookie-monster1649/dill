@@ -9,6 +9,9 @@
     "prod": "NODE_ENV=production node src/index.js",
     "test": "echo \"No tests specified\" && exit 0",
     "health": "node scripts/health-check.js",
+    "setup-storage": "node scripts/setup-persistent-storage.js",
+    "test-storage": "node test-persistent-storage.js",
+    "test:all": "node test-all.js",
     "docker:build": "docker build -f docker/Dockerfile -t dill-bot .",
     "docker:run": "docker run -p 3000:3000 --env-file .env -v $(pwd)/data:/app/data dill-bot",
     "docker:compose": "cd docker && docker-compose up -d",
@@ -31,9 +34,10 @@
     "slack",
     "bot",
     "rotation",
-    "scheduling"
+    "scheduling",
+    "persistent-storage"
   ],
-  "author": "Your Name",
+  "author": "Dill Bot Team",
   "license": "MIT",
   "engines": {
     "node": ">=20.14.0"

@@ -84,43 +84,54 @@ class RateLimiter {
 
 /**
  * Builds Slack message blocks for a rotation pick.
- * Creates a formatted message with Accept/Skip buttons.
+ * Creates a formatted message with Accept/Skip buttons, or an expired notice if the pick is expired.
  * 
  * @param {string} rotationName - The name of the rotation
  * @param {string} userId - The user ID selected for the pick
+ * @param {string} tz - The timezone string
+ * @param {Date} [pickDate] - The date of the pick (optional, defaults to now)
+ * @param {boolean} [expired] - Whether the pick is expired (optional)
  * @returns {Array} Array of Slack blocks for the message
  * 
  * @example
- * const blocks = buildPickBlocks('On-Call', 'U123');
+ * const blocks = buildPickBlocks('On-Call', 'U123', 'Etc/GMT-5', new Date(), false);
  * // Returns blocks for a message with Accept/Skip buttons
  */
-function buildPickBlocks(rotationName, userId, tz) {
-  const dateString = formatDateTz(new Date(), tz);
+function buildPickBlocks(rotationName, userId, tz, pickDate = new Date(), expired = false) {
+  const dateString = formatDateTz(pickDate, tz);
   const text = `*${rotationName}*: It's your turn, <@${userId}>!\n*Date*: ${dateString}`;
-  return [
+  const blocks = [
     { 
       type: 'section', 
       text: { type: 'mrkdwn', text } 
-    },
-    { 
-      type: 'actions', 
-      block_id: `dill_confirm::${rotationName}`, 
-      elements: [
-        { 
-          type: 'button', 
-          text: { type: 'plain_text', text: 'Accept' }, 
-          style: 'primary', 
-          action_id: 'accept' 
-        },
-        { 
-          type: 'button', 
-          text: { type: 'plain_text', text: 'Skip' }, 
-          style: 'danger', 
-          action_id: 'skip' 
-        }
-      ]
     }
   ];
+  if (expired) {
+    blocks.push({
+      type: 'section',
+      text: { type: 'plain_text', text: 'oops, pick expired' }
+    });
+  } else {
+    blocks.push({
+      type: 'actions',
+      block_id: `dill_confirm::${rotationName}`,
+      elements: [
+        {
+          type: 'button',
+          text: { type: 'plain_text', text: 'Accept' },
+          style: 'primary',
+          action_id: 'accept'
+        },
+        {
+          type: 'button',
+          text: { type: 'plain_text', text: 'Skip' },
+          style: 'danger',
+          action_id: 'skip'
+        }
+      ]
+    });
+  }
+  return blocks;
 }
 
 /**
@@ -261,6 +272,20 @@ function buildNewRotationView(channel, preName = '', existingConfig = null, time
           ...(initialTimezoneOption && { initial_option: initialTimezoneOption }),
           options: timezoneOptions
         } 
+      },
+
+      // Start From Date selection (optional)
+      { 
+        type: 'input',
+        optional: true,
+        block_id: 'start_from_date_block',
+        label: { type: 'plain_text', text: 'Start From Date (first matching day after this will be the first rotation)' },
+        element: {
+          type: 'datepicker',
+          action_id: 'start_from_date_input',
+          placeholder: { type: 'plain_text', text: 'Select a date' },
+          ...(existingConfig?.startFromDate && { initial_date: existingConfig.startFromDate.split('T')[0] })
+        }
       },
       
       { type: 'divider' },
