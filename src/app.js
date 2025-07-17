@@ -201,6 +201,9 @@ class DillBot {
       case 'delete-backup':
         await this.handleDeleteBackupCommand(client, body, channel);
         break;
+      case 'kill-kill-kill':
+        await this.handleKillKillKillCommand(client, body, channel, args);
+        break;
       default:
         if (text) {
           await this.openNewRotationModal(client, body.trigger_id, channel, text);
@@ -272,11 +275,15 @@ class DillBot {
     
     let helpText = '*Dill Bot Help*\n' +
       '• `/dill`: Opens the main interactive modal to view and manage all rotations.\n' +
+      '• `/dill help`: Displays this help message. Nuh doi.\n' +
       '• `/dill pick [rotation-name]`: Manually triggers a pick from the specified rotation.\n' +
       '• `/dill reset [rotation-name]`: Instantly resets and randomizes the order of a rotation\'s queue.\n' +
       '• `/dill me`: Shows your next scheduled pick in rotations you belong to.\n' +
       '• `/dill status`: Shows bot status and statistics.\n' +
-      '• `/dill help`: Displays this help message.';
+      '• `/dill restore-backup`: Restores all Dill data from the most recent backup in the configured Slack backup channel (if enabled).\n' +
+      '• `/dill delete-backup`: Deletes all Dill backup messages from the configured Slack backup channel (if enabled). Use with caution.\n' +
+      '• `/dill kill-kill-kill`: *Danger zone!* Wipes all Dill data and backups, resetting the bot to a clean slate.';
+      
     
     if (rotationNames.length > 0) {
       helpText += '\n\n*Available rotations in this channel:*\n' + 
@@ -548,6 +555,60 @@ class DillBot {
         channel,
         user,
         text: `:x: Error deleting backups: ${error.message}`
+      });
+    }
+  }
+
+  /**
+   * Handles the kill-kill-kill command to erase all data and backups.
+   */
+  async handleKillKillKillCommand(client, body, channel, args) {
+    const userId = body.user_id;
+    // Require explicit confirmation
+    if (args[0] !== 'confirm') {
+      return client.chat.postEphemeral({
+        channel,
+        user: userId,
+        text: ':warning: *DANGER ZONE!* This will erase ALL Dill data and backups.\nTo confirm, type: `/dill kill-kill-kill confirm`'
+      });
+    }
+    const fs = require('fs');
+    const files = ['configs.json', 'rotations.json', 'activestate.json', 'analytics.json'];
+    let errors = [];
+    // Overwrite all persistent files with empty JSON objects
+    for (const file of files) {
+      try {
+        fs.writeFileSync(file, '{}');
+      } catch (e) {
+        errors.push(`Failed to clear ${file}: ${e.message}`);
+      }
+    }
+    // Clear in-memory stores
+    this.configStore.data = {};
+    this.queueStore.data = {};
+    this.stateStore.data = {};
+    if (this.analyticsService && this.analyticsService.analyticsStore) {
+      this.analyticsService.analyticsStore.data = {};
+    }
+    // Delete all Slack backups if persistent storage is enabled
+    if (this.persistentStorageService && this.persistentStorageService.deleteAllBackups) {
+      try {
+        await this.persistentStorageService.deleteAllBackups();
+      } catch (e) {
+        errors.push(`Failed to delete Slack backups: ${e.message}`);
+      }
+    }
+    if (errors.length === 0) {
+      await client.chat.postEphemeral({
+        channel,
+        user: userId,
+        text: ':white_check_mark: All Dill data and backups have been erased. The bot is now reset to a clean slate.'
+      });
+    } else {
+      await client.chat.postEphemeral({
+        channel,
+        user: userId,
+        text: ':warning: Some errors occurred during reset:\n' + errors.join('\n')
       });
     }
   }

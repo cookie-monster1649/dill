@@ -71,6 +71,21 @@ The bot is controlled through a primary slash command, `/dill`, with several sub
 
 -   `/dill delete-backup`: Deletes all Dill backup messages from the configured Slack backup channel. Shows a confirmation modal before deleting. Only available if persistent storage is enabled. Use with caution—this action cannot be undone.
 
+-   `/dill kill-kill-kill`: *Danger zone!* Instantly wipes all Dill data and backups, resetting the bot to a clean slate. This command:
+    - Overwrites all persistent data files (`configs.json`, `rotations.json`, `activestate.json`, `analytics.json`) with `{}` (empty JSON object), but does not delete them.
+    - Clears all in-memory state.
+    - Deletes all Dill backup messages from the configured Slack backup channel (if enabled).
+    - Requires confirmation: run `/dill kill-kill-kill confirm` to proceed.
+    - The bot remains fully operational and ready for new data after this reset.
+
+**Manual Reset:**
+If you ever need to manually reset Dill, simply overwrite the following files with `{}`:
+  - `configs.json`
+  - `rotations.json`
+  - `activestate.json`
+  - `analytics.json`
+This will clear all data and allow the system to start fresh.
+
 ### Interactive UI & Workflow
 
 -   Central Management Modal: The `/dill` command opens a user-friendly modal that lists all existing rotations and shows a preview of the next 5 upcoming picks for each (by default), and when relevant separated by a subtle line between cycles. Optionally you can set per rotation to show all picks for the full current cycle and next cycle.

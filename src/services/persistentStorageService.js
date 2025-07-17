@@ -548,6 +548,40 @@ class PersistentStorageService {
       isInitialized: !!this.slackClient
     };
   }
+
+  /**
+   * Deletes all backup messages from the storage Slack channel.
+   * Used for full data wipes (kill-kill-kill).
+   */
+  async deleteAllBackups() {
+    try {
+      // Search for all backup messages in the storage channel
+      let cursor = undefined;
+      let deleted = 0;
+      do {
+        const res = await this.slackClient.conversations.history({
+          channel: this.storageChannelId,
+          limit: 200,
+          cursor
+        });
+        for (const msg of res.messages || []) {
+          if (msg.blocks && msg.blocks[0]?.text?.text?.startsWith('*Dill Bot Database Backup*')) {
+            try {
+              await this.slackClient.chat.delete({ channel: this.storageChannelId, ts: msg.ts });
+              deleted++;
+            } catch (e) {
+              // Log and continue
+              console.warn(`[WARN] Failed to delete backup message ${msg.ts}: ${e.message}`);
+            }
+          }
+        }
+        cursor = res.response_metadata?.next_cursor;
+      } while (cursor);
+      return deleted;
+    } catch (e) {
+      throw new Error('Failed to delete all Slack backups: ' + e.message);
+    }
+  }
 }
 
 const ENCRYPTION_KEY = process.env.DILL_BACKUP_ENCRYPTION_KEY;
