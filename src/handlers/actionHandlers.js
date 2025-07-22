@@ -8,6 +8,9 @@
 const { slackApiCall } = require('../utils/slackHelpers');
 const { handleUserSkip, handleFutureSkip } = require('../utils/rotationHelpers');
 const { formatDateTz } = require('../utils/dateHelpers');
+const { DateTime } = require('luxon');
+const { buildPickBlocks } = require('../utils/slackHelpers');
+
 
 /**
  * Action handler class for managing all Slack action responses.
@@ -50,6 +53,18 @@ class ActionHandlers {
         console.warn('[WARN] Trigger ID expired while building create view.');
       } else {
         console.error('[ERROR] Failed to open create rotation view:', error);
+        // Attempt to notify the user
+        if (body.user && body.channel) {
+          try {
+            await client.chat.postEphemeral({
+              channel: body.channel.id || body.channel,
+              user: body.user.id || body.user,
+              text: ':x: Sorry, something went wrong creating the rotation. Please try again.'
+            });
+          } catch (notifyError) {
+            console.error('[ERROR] Failed to notify user of create error:', notifyError);
+          }
+        }
       }
     }
   }
@@ -83,6 +98,18 @@ class ActionHandlers {
         console.warn('[WARN] Trigger ID expired while building edit view.');
       } else {
         console.error('[ERROR] Failed to open edit rotation view:', error);
+        // Attempt to notify the user
+        if (body.user && body.channel) {
+          try {
+            await client.chat.postEphemeral({
+              channel: body.channel.id || body.channel,
+              user: body.user.id || body.user,
+              text: ':x: Sorry, something went wrong editing the rotation. Please try again.'
+            });
+          } catch (notifyError) {
+            console.error('[ERROR] Failed to notify user of edit error:', notifyError);
+          }
+        }
       }
     }
   }
@@ -116,6 +143,18 @@ class ActionHandlers {
         console.warn('[WARN] Trigger ID expired while opening delete confirmation.');
       } else {
         console.error('[ERROR] Failed to open delete confirmation view:', error);
+        // Attempt to notify the user
+        if (body.user && body.channel) {
+          try {
+            await client.chat.postEphemeral({
+              channel: body.channel.id || body.channel,
+              user: body.user.id || body.user,
+              text: ':x: Sorry, something went wrong deleting the rotation. Please try again.'
+            });
+          } catch (notifyError) {
+            console.error('[ERROR] Failed to notify user of delete error:', notifyError);
+          }
+        }
       }
     }
   }
@@ -150,12 +189,32 @@ class ActionHandlers {
       ...pickState // optionally include all pickState fields for debugging
     });
   
+    // --- Remove picked user from current cycle (progress round robin) ---
+    const schedule = this.bot.queueStore.getItem(channelId, name) || [];
+    if (Array.isArray(schedule[0])) {
+      // Remove the picked user from the current cycle
+      schedule[0] = schedule[0].filter(turn => turn.user !== user);
+      this.bot.queueStore.setItem(channelId, name, schedule);
+      this.bot.queueStore.save();
+    }
+
     // Use rotation timezone for display
     const dateString = formatDateTz(date, cfg.tz);
   
     // Clean up the state so the buttons can't be used again
     this.bot.timeoutService.removePickTimeout(channelId, messageTs);
-  
+
+    // --- Robust startFromDate handling: delete after first pick ---
+    if (cfg.startFromDate) {
+      const pickDateISO = date.toISOString().split('T')[0];
+      const startFromISO = new Date(cfg.startFromDate).toISOString().split('T')[0];
+      if (pickDateISO === startFromISO) {
+        delete cfg.startFromDate;
+        this.bot.configStore.setItem(channelId, name, cfg);
+        this.bot.configStore.save();
+      }
+    }
+
     const newText = `*${name}*: <@${user}>\n*Date*: ${dateString}\n*Status*: Accepted ✅`;
     await client.chat.update({
       channel: channelId,
@@ -169,58 +228,82 @@ class ActionHandlers {
   }
 
   /**
-   * Handles the 'Skip' button action.
+   * Handles the 'Skip' button action by moving the skipped user
+   * to the end of the current rotation cycle and picking the next user.
    */
   async handleSkipAction({ ack, body, client }) {
     await ack();
-    
+
     const channelId = body.channel.id;
     const messageTs = body.message.ts;
     const responder = body.user.id;
-    
+
     // Track skip event
-    this.bot.analyticsService.trackEvent('pick_skipped', { channelId, responder, messageTs });
-  
+    this.bot.analyticsService.trackEvent('pick_skipped', {
+      channelId,
+      responder,
+      messageTs
+    });
+
+    // Retrieve the current pick state
     const pickState = this.bot.timeoutService.getPickData(channelId, messageTs);
-    if (!pickState) return;
-    
+    if (!pickState) return;  // nothing to do
+
     const { name, user: skippedUser } = pickState;
     const cfg = this.bot.configStore.getItem(channelId, name) || {};
 
-    // Get the next person using the skip handler
-    const nextTurn = handleUserSkip(this.bot.queueStore, channelId, name, skippedUser, cfg);
+    //
+    // ─── ROTATION LOGIC ────────────────────────────────────────────────────────────
+    //
+    // Fetch the existing schedule from the queue store
+    const schedule = this.bot.queueStore.getItem(channelId, name) || [];
+    const currentCycle = Array.isArray(schedule[0]) ? schedule[0] : [];
+
+    // Remove the skipped user from wherever they are in the cycle
+    const newCycle = currentCycle.filter(turn => turn.user !== skippedUser);
+    // Push them to the end of the current cycle
+    newCycle.push({ user: skippedUser });
+
+    // Rebuild the schedule with the updated current cycle
+    const updatedSchedule = [ newCycle, ...schedule.slice(1) ];
+    this.bot.queueStore.setItem(channelId, name, updatedSchedule);
+
+    // The next user to pick is now the head of the updated cycle
+    const nextUser = newCycle[0]?.user;
+    //
+    // ────────────────────────────────────────────────────────────────────────────────
+    //
 
     // Post the skip reason in a thread
     await client.chat.postMessage({
       channel: channelId,
       thread_ts: messageTs,
-      text: `*${name}*: <@${responder}> skipped <@${skippedUser}>. Moving to the next person.`
+      text: `*${name}*: <@${responder}> skipped <@${skippedUser}>. Moving on to <@${nextUser}>.`
     });
 
-    // Use rotation timezone for display
-    const { DateTime } = require('luxon');
-    const { buildPickBlocks } = require('../utils/slackHelpers');
-    const pickDate = DateTime.now().setZone(cfg.tz).toJSDate();
+    // Prepare the new pick UI
     const now = DateTime.now().setZone(cfg.tz);
-    const pickDateTz = DateTime.fromJSDate(pickDate).setZone(cfg.tz);
-    const expired = pickDateTz < now;
-    const blocks = buildPickBlocks(name, nextTurn.user, cfg.tz, pickDate, expired);
+    const pickDate = now.toJSDate();
+    const expired = false; // just-skipped picks are never expired immediately
+    const blocks = buildPickBlocks(name, nextUser, cfg.tz, pickDate, expired);
+
+    // Update the original message to show the new pick
     await client.chat.update({
       channel: channelId,
       ts: messageTs,
-      text: `A new rotation pick for ${name}`,
+      text: `Rotation pick for ${name}: <@${nextUser}>`,
       blocks
     });
 
-    // Update the state store to point this message to the new user
+    // Update the timeout service so this message now maps to the new user
     this.bot.timeoutService.setTimeoutForPick(
-      channelId, 
-      messageTs, 
-      { name, user: nextTurn.user }, 
+      channelId,
+      messageTs,
+      { name, user: nextUser },
       cfg.timeout
     );
 
-    // Create backup after all UI updates
+    // Persist a backup of the updated queue state
     await this.bot.createBackup();
   }
 
@@ -300,6 +383,18 @@ class ActionHandlers {
         } else {
           console.error('[ERROR] Failed to update modal view:', viewError);
         }
+        // Attempt to notify the user
+        if (body.user && body.channel) {
+          try {
+            await client.chat.postEphemeral({
+              channel: body.channel.id || body.channel,
+              user: body.user.id || body.user,
+              text: ':x: Sorry, something went wrong skipping the rotation. Please try again.'
+            });
+          } catch (notifyError) {
+            console.error('[ERROR] Failed to notify user of skip error:', notifyError);
+          }
+        }
       }
       // Create backup after all UI updates
       await this.bot.createBackup();
@@ -366,11 +461,11 @@ class ActionHandlers {
         errors: { name_block: 'Rotation name must be 50 characters or less.' }
       });
     }
-    
-    if (!/^[a-zA-Z0-9\s\-_]+$/.test(newName)) {
+    // Allow all Unicode except control characters (no newlines, tabs, etc.)
+    if (/[^\P{C}]/u.test(newName)) {
       return ack({
         response_action: 'errors',
-        errors: { name_block: 'Rotation name can only contain letters, numbers, spaces, hyphens, and underscores.' }
+        errors: { name_block: 'Rotation name cannot contain control characters (newlines, tabs, etc.).' }
       });
     }
 
@@ -382,6 +477,8 @@ class ActionHandlers {
     const tzValue = v.schedule_tz.tz_select.selected_option?.value || 'Etc/GMT+0';
     const timeoutValue = v.timeout_block.timeout_input.value;
 
+    const oldCfg = this.bot.configStore.getItem(channel, editingName);
+    const oldMembers = oldCfg?.members || [];
     // Extract Start From Date (optional)
     let startFromDate = v.start_from_date_block?.start_from_date_input?.selected_date;
     if (startFromDate) {
@@ -406,9 +503,6 @@ class ActionHandlers {
     const displayOpts = v.display_options_block.display_options_select.selected_options.map(o => o.value);
 
     await ack();
-    
-    const oldCfg = this.bot.configStore.getItem(channel, editingName);
-    const oldMembers = oldCfg?.members || [];
     
     const newConfig = {
       days, 

@@ -17,9 +17,10 @@ class TimeoutService {
    * @param {object} stateStore - The state storage instance
    * @param {Function} onTimeoutCallback - Function to call when a pick times out
    */
-  constructor(stateStore, onTimeoutCallback) {
+  constructor(stateStore, onTimeoutCallback, createBackupCallback = null) {
     this.stateStore = stateStore;
     this.onTimeoutCallback = onTimeoutCallback;
+    this.createBackup = createBackupCallback;
     this.timeoutInterval = null;
   }
 
@@ -85,6 +86,7 @@ class TimeoutService {
     // Save state if any changes were made
     if (changed) {
       this.stateStore.save();
+      if (this.createBackup) this.createBackup();
     }
   }
 
@@ -106,6 +108,7 @@ class TimeoutService {
     
     this.stateStore.setItem(channelId, messageTs, pickState);
     this.stateStore.save();
+    if (this.createBackup) this.createBackup();
   }
 
   /**
@@ -117,6 +120,7 @@ class TimeoutService {
   removePickTimeout(channelId, messageTs) {
     this.stateStore.deleteItem(channelId, messageTs);
     this.stateStore.save();
+    if (this.createBackup) this.createBackup();
   }
 
   /**

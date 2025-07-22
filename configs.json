@@ -1,1 +1,26 @@
-{}
+{
+  "C09501PRB4M": {
+    "test3": {
+      "days": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri"
+      ],
+      "time": "23:00",
+      "members": [
+        "U09516WPPQS",
+        "U09501PF30V",
+        "USLACKBOT",
+        "U095Y3URNET"
+      ],
+      "tz": "Etc/GMT-10",
+      "timeout": null,
+      "frequency": "weekly",
+      "show_full_cycle": true,
+      "startFromDate": "2025-07-21T00:00:00.000Z",
+      "startDate": "2025-07-22T11:38:15.527Z"
+    }
+  }
+}
