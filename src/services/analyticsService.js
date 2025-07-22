@@ -15,9 +15,10 @@ class AnalyticsService {
    * Creates a new AnalyticsService instance.
    * @param {number} retentionDays - Number of days to retain analytics data
    */
-  constructor(retentionDays = 90) {
+  constructor(retentionDays = 90, createBackupCallback = null) {
     this.analyticsStore = new NestedStore('analytics.json');
     this.retentionDays = retentionDays;
+    this.createBackup = createBackupCallback;
   }
 
   /**
@@ -46,6 +47,7 @@ class AnalyticsService {
     dailyEvents.push(event);
     this.analyticsStore.setItem('events', today, dailyEvents);
     this.analyticsStore.save();
+    if (this.createBackup) this.createBackup();
   }
 
   /**
@@ -68,6 +70,7 @@ class AnalyticsService {
     
     if (cleaned) {
       this.analyticsStore.save();
+      if (this.createBackup) this.createBackup();
       console.log('[INFO] Cleaned up old analytics data');
     }
   }

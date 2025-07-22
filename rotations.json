@@ -1,1 +1,168 @@
-{}
+{
+  "C09501PRB4M": {
+    "test": [
+      [
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "U095Y3URNET",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "U095Y3URNET",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U095Y3URNET",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        }
+      ]
+    ],
+    "test2": [
+      [
+        {
+          "user": "U095Y3URNET",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U095Y3URNET",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U095Y3URNET",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        }
+      ]
+    ],
+    "test3": [
+      [
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U095Y3URNET",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "U095Y3URNET",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        },
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        }
+      ],
+      [
+        {
+          "user": "U09516WPPQS",
+          "isDeferred": false
+        },
+        {
+          "user": "U095Y3URNET",
+          "isDeferred": false
+        },
+        {
+          "user": "USLACKBOT",
+          "isDeferred": false
+        },
+        {
+          "user": "U09501PF30V",
+          "isDeferred": false
+        }
+      ]
+    ]
+  }
+}

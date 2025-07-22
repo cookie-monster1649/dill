@@ -195,6 +195,10 @@ This bot uses a Slack channel for persistent backups. Only one backup message is
 
 **Note:** The channel will only ever contain the most recent backup message.
 
+## Timezone Handling
+
+**Important:** Timezone must always be used when calculating rotations, including all date math, day-of-week checks, and pick scheduling. All rotation logic and helpers should use the rotation's configured timezone for robust and correct scheduling.
+
 ## 🏗️ Code Architecture
 
 This bot has been refactored into a modular architecture for better maintainability and readability. For detailed information about the code structure and how to work with it, see [README_MODULAR.md](README_MODULAR.md).

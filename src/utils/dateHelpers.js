@@ -38,66 +38,100 @@ function getWeekNumber(date) {
 }
 
 /**
- * Calculates the next N occurrences of a rotation based on its schedule.
- * 
- * @param {object} config - The rotation configuration
- * @param {string[]} config.days - Array of weekday abbreviations (e.g., ['mon', 'wed', 'fri'])
- * @param {string} config.time - Time in HH:MM format (e.g., '09:00')
- * @param {string} config.tz - Timezone string (e.g., 'Etc/GMT-5')
- * @param {string} config.frequency - Frequency: 'weekly', 'fortnightly', or 'monthly'
- * @param {string} config.startDate - ISO date string when rotation started
- * @param {number} count - Number of occurrences to calculate
- * @returns {Date[]} Array of Date objects representing the next occurrences
- * 
- * @example
- * const config = {
- *   days: ['mon', 'wed'],
- *   time: '09:00',
- *   tz: 'Etc/GMT-5',
- *   frequency: 'weekly',
- *   startDate: '2024-01-01T00:00:00.000Z'
- * };
- * const occurrences = getNextOccurrences(config, 5);
+ * Generate the next N pick dates for a rotation.
+ *
+ * @param {Object}   config
+ * @param {string[]} config.days       – Array of day strings, e.g. ['mon','wed','fri'].
+ * @param {string}   config.time       – Pick time in 'HH:mm' 24-hour format, e.g. '09:00'.
+ * @param {string}   config.tz         – IANA timezone, e.g. 'Etc/GMT-10'.
+ * @param {number}   [config.interval] – Number of weeks between cycles (default 1).
+ * @param {Date}     anchorDate        – The date/time to start from.
+ * @param {number}   count             – How many occurrences to return.
+ *
+ * @returns {Date[]} – Array of JavaScript Date objects for the next picks.
  */
-function getNextOccurrences(config, count, startDate) {
-  const occurrences = [];
-  if (!config.days?.length || !config.time || !config.tz) return occurrences;
-
-  const [hour, minute] = config.time.split(':');
-  const daysOfWeek = config.days.map(day => WEEKDAY_MAP[day]);
-  const anchorDate = config.startFromDate ? new Date(config.startFromDate) : new Date(config.startDate);
-  const startWeek = getWeekNumber(anchorDate);
-  const frequencyInterval = config.frequency === 'fortnightly' ? 2 : config.frequency === 'monthly' ? 4 : 1;
-
-  let currentDate = startDate ? new Date(startDate) : new Date();
-  currentDate.setSeconds(0, 0);
-
-  // Check if today is a valid pick day and time has not passed
+function getNextOccurrences(config, count, anchorDate) {
+  // 1. Validate
   if (
-    daysOfWeek.includes(currentDate.getDay()) &&
-    (
-      currentDate.getHours() < parseInt(hour) ||
-      (currentDate.getHours() === parseInt(hour) && currentDate.getMinutes() <= parseInt(minute))
-    )
+    !config.days ||
+    !Array.isArray(config.days) ||
+    config.days.length === 0 ||
+    !config.time ||
+    !config.tz
   ) {
-    const currentWeek = getWeekNumber(currentDate);
-    if ((currentWeek - startWeek) % frequencyInterval === 0) {
-      const occurrenceDate = new Date(currentDate.getTime());
-      occurrenceDate.setHours(parseInt(hour), parseInt(minute));
-      occurrences.push(occurrenceDate);
-    }
+    return [];
   }
 
-  // Continue with future days
+  // 2. Map three-letter days to ISO weekdays (Mon=1…Sun=7)
+  const ISO_DAY_MAP = { sun: 7, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+  const daysOfWeek = config.days.map(d => {
+    const key = d.toLowerCase().slice(0, 3);
+    if (!(key in ISO_DAY_MAP)) {
+      throw new Error(`Invalid day name in config.days: "${d}"`);
+    }
+    return ISO_DAY_MAP[key];
+  });
+
+  // 3. Parse time components
+  const [hour, minute] = config.time.split(':').map(n => parseInt(n, 10));
+  if (isNaN(hour) || isNaN(minute)) {
+    throw new Error(`Invalid time format: "${config.time}"`);
+  }
+
+  // 4. Anchoring
+  const interval = config.interval && Number.isInteger(config.interval) && config.interval > 1
+    ? config.interval
+    : 1;
+  // Anchor datetime and the “threshold” for including today
+  const anchor = DateTime.fromJSDate(anchorDate, { zone: config.tz });
+  const threshold = anchor;                                    // e.g. 2025-07-22T00:00 at midnight
+  const anchorWeekNumber = anchor.weekNumber;                  // ISO week number of anchor
+
+  // Start cursor at the beginning of the anchor’s day
+  let cursor = anchor.startOf('day');
+
+  const occurrences = [];
+  let first = true;
+  let iterations = 0;
+  const MAX_ITERATIONS = 1000;
+
+  // 5. Loop until we have count picks
   while (occurrences.length < count) {
-    currentDate.setDate(currentDate.getDate() + 1);
-    if (daysOfWeek.includes(currentDate.getDay())) {
-      const currentWeek = getWeekNumber(currentDate);
-      if ((currentWeek - startWeek) % frequencyInterval === 0) {
-        const occurrenceDate = new Date(currentDate.getTime());
-        occurrenceDate.setHours(parseInt(hour), parseInt(minute));
-        occurrences.push(occurrenceDate);
+    iterations++;
+    if (iterations > MAX_ITERATIONS) {
+      console.warn(`[WARN] getNextOccurrences: Exceeded max iterations (${MAX_ITERATIONS}) for config:`, JSON.stringify(config));
+      break;
+    }
+    // Only in weeks that satisfy the interval
+    const weeksSinceAnchor = cursor.weekNumber - anchorWeekNumber;
+    if (weeksSinceAnchor % interval === 0) {
+      // If this weekday is one of our pick days…
+      if (daysOfWeek.includes(cursor.weekday)) {
+        // Build the pick datetime at the scheduled time
+        const pickDateTime = cursor.set({
+          hour,
+          minute,
+          second: 0,
+          millisecond: 0
+        });
+
+        if (first) {
+          // Only include the anchor day if its pick time is strictly AFTER the anchor instant
+          if (pickDateTime > threshold) {
+            occurrences.push(pickDateTime.toJSDate());
+            first = false;
+          }
+        } else {
+          occurrences.push(pickDateTime.toJSDate());
+        }
       }
+    }
+
+    // Move to the next day
+    cursor = cursor.plus({ days: 1 }).startOf('day');
+    // If we’ve rolled past the anchor day without picking, we’re now in “subsequent” mode
+    if (first && cursor > anchor.startOf('day')) {
+      first = false;
     }
   }
 
@@ -114,6 +148,7 @@ function getNextOccurrences(config, count, startDate) {
  * const formatted = formatDate(new Date('2024-01-15')); // Returns 'Mon Jan 15 2024'
  */
 function formatDate(date) {
+  
   return date ? date.toDateString() : 'Invalid Date';
 }
 
@@ -170,4 +205,4 @@ module.exports = {
   generateTimezoneOptions,
   formatDateTz,
   getIsoDateTz
-}; 
+};

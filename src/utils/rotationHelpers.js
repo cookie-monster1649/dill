@@ -1,217 +1,238 @@
 /**
- * Rotation management utility functions.
- * 
- * This module contains helper functions for managing rotation queues,
- * cycles, and user selection logic.
+ * @typedef {Object} Turn
+ * @property {string} user       - The user ID.
+ * @property {boolean} isDeferred - Whether this turn is deferred from a prior cycle.
  */
+
+const NUM_CYCLES = 3;
+
+/**
+ * Transactionally set and save the queueStore.
+ * @private
+ */
+function persistSchedule(queueStore, channel, name, schedule) {
+  queueStore.setItem(channel, name, schedule);
+  queueStore.save();
+}
+
+/**
+ * Ensure we have exactly NUM_CYCLES cycles (arrays) in the schedule.
+ * @private
+ */
+function ensureCycles(schedule, members, randomFn) {
+  const out = Array.isArray(schedule) ? [...schedule] : [];
+  while (out.length < NUM_CYCLES) {
+    out.push(generateShuffledCycle(members, randomFn));
+  }
+  if (out.length > NUM_CYCLES) {
+    out.length = NUM_CYCLES;
+  }
+  return out;
+}
 
 /**
  * Generates a shuffled cycle of rotation members.
  * Creates a randomized list where each member appears exactly once.
- * 
- * @param {string[]} members - Array of user IDs to include in the cycle
- * @returns {Array} Array of turn objects with user ID and deferral status
- * 
- * @example
- * const members = ['U123', 'U456', 'U789'];
- * const cycle = generateShuffledCycle(members);
- * // Returns: [{ user: 'U456', isDeferred: false }, { user: 'U123', isDeferred: false }, ...]
+ * Allows injection of a custom PRNG for deterministic testing.
+ *
+ * @param {string[]} members            - Array of user IDs to include in the cycle
+ * @param {() => number} [randomFn]    - Function returning [0,1) for randomness (defaults to Math.random)
+ * @returns {Turn[]}                   - Array of turn objects
  */
-function generateShuffledCycle(members) {
-  // Create a copy of the members array
+function generateShuffledCycle(members, randomFn = Math.random) {
+  if (!Array.isArray(members)) {
+    throw new TypeError('members must be an array of user IDs');
+  }
   const queue = [...members];
-  
-  // Fisher-Yates shuffle algorithm
+  // Fisher–Yates shuffle
   for (let i = queue.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(randomFn() * (i + 1));
     [queue[i], queue[j]] = [queue[j], queue[i]];
   }
-  
-  // Convert to turn objects with deferral status
   return queue.map(user => ({ user, isDeferred: false }));
 }
 
 /**
  * Gets or initializes the rotation schedule for a channel and rotation name.
- * The schedule maintains 3 cycles: current, next, and after-next.
- * 
- * @param {object} queueStore - The queue storage instance
- * @param {string} channel - The Slack channel ID
- * @param {string} name - The rotation name
- * @param {string[]} members - Array of user IDs in the rotation
- * @returns {Array} Array of cycles, where each cycle is an array of turn objects
- * 
- * @example
- * const schedule = getRotationSchedule(queueStore, 'C123', 'On-Call', ['U1', 'U2', 'U3']);
- * // Returns: [
- * //   [{ user: 'U2', isDeferred: false }, { user: 'U1', isDeferred: false }, ...], // Current cycle
- * //   [{ user: 'U3', isDeferred: false }, { user: 'U2', isDeferred: false }, ...], // Next cycle
- * //   [{ user: 'U1', isDeferred: false }, { user: 'U3', isDeferred: false }, ...]  // After-next cycle
- * // ]
+ * Maintains exactly three cycles in storage.
+ *
+ * @param {object}   queueStore       - The queue storage instance
+ * @param {string}   channel          - The Slack channel ID
+ * @param {string}   name             - The rotation name
+ * @param {string[]} members          - Array of user IDs in the rotation
+ * @param {() => number} [randomFn]   - Optional PRNG for shuffle
+ * @returns {Turn[][]}                - Array of cycles (each an array of turns)
  */
-function getRotationSchedule(queueStore, channel, name, members) {
+function getRotationSchedule(queueStore, channel, name, members, randomFn) {
   let schedule = queueStore.getItem(channel, name);
-  
-  // Check if schedule is invalid or missing
-  const isInvalid = !schedule || 
-                   !Array.isArray(schedule) || 
-                   (schedule.length > 0 && !Array.isArray(schedule[0]));
-  
-  if (isInvalid) {
-    console.log(`[INFO] Initializing new schedule for ${name} in channel ${channel}`);
-    schedule = [
-      generateShuffledCycle(members), // Current cycle
-      generateShuffledCycle(members), // Next cycle
-      generateShuffledCycle(members)  // After-next cycle
-    ];
-    queueStore.setItem(channel, name, schedule);
-    queueStore.save();
+
+  // Validate structure: must be array of length NUM_CYCLES of arrays
+  const valid = Array.isArray(schedule) &&
+                schedule.length === NUM_CYCLES &&
+                schedule.every(c => Array.isArray(c));
+
+  if (!valid) {
+    console.info(`[INFO] Initializing schedule for '${name}' in channel ${channel}`);
+    schedule = Array.from({ length: NUM_CYCLES }, () =>
+      generateShuffledCycle(members, randomFn)
+    );
+    persistSchedule(queueStore, channel, name, schedule);
   }
-  
-  // Validate schedule structure
-  if (!Array.isArray(schedule) || schedule.length === 0) {
-    console.warn(`[WARN] Invalid schedule structure for ${name} in ${channel}, reinitializing`);
-    schedule = [
-      generateShuffledCycle(members),
-      generateShuffledCycle(members),
-      generateShuffledCycle(members)
-    ];
-    queueStore.setItem(channel, name, schedule);
-    queueStore.save();
+
+  return schedule;
+}
+
+/**
+ * Promotes the next cycle if the current one is empty, ensuring exactly NUM_CYCLES cycles.
+ *
+ * @private
+ */
+function promoteCycleIfEmpty(schedule, members, randomFn) {
+  if (schedule[0].length === 0) {
+    console.info('[INFO] Promoting rotation cycles: current cycle empty');
+    schedule.shift();
+    schedule.push(generateShuffledCycle(members, randomFn));
   }
-  
   return schedule;
 }
 
 /**
  * Gets the next user from the rotation queue, handling cycle rotation.
- * When the current cycle is empty, it promotes the next cycle and generates a new one.
- * 
- * @param {object} queueStore - The queue storage instance
- * @param {string} channel - The Slack channel ID
- * @param {string} name - The rotation name
- * @param {object} config - The rotation configuration
- * @returns {{user: string, isDeferred: boolean} | null} The next user object or null if no members
- * 
- * @example
- * const turn = getNextUser(queueStore, 'C123', 'On-Call', { members: ['U1', 'U2'] });
- * // Returns: { user: 'U1', isDeferred: false } or null if no members
+ *
+ * @param {object} queueStore       - The queue storage instance
+ * @param {string} channel          - The Slack channel ID
+ * @param {string} name             - The rotation name
+ * @param {object} config           - The rotation configuration
+ * @param {string[]} config.members - Array of user IDs
+ * @param {() => number} [randomFn]  - Optional PRNG for shuffle
+ * @returns {Turn|null}             - The next turn or null if none
  */
-function getNextUser(queueStore, channel, name, config) {
-  const members = config.members || [];
+function getNextUser(queueStore, channel, name, config, randomFn) {
+  const members = Array.isArray(config.members) ? config.members : [];
   if (members.length === 0) {
-    console.warn(`[WARN] Rotation ${name} in ${channel} has no members.`);
+    console.warn(`[WARN] Rotation '${name}' in ${channel} has no members.`);
     return null;
   }
 
-  let schedule = getRotationSchedule(queueStore, channel, name, members);
-  
-  // If current cycle is empty, promote next cycle
-  if (schedule[0].length === 0) {
-    console.log(`[INFO] Current cycle for ${name} is empty. Promoting next cycle.`);
-    schedule.shift(); // Remove empty current cycle
-    
-    // Ensure we always have 3 cycles
-    if (schedule.length < 3) {
-      schedule.push(generateShuffledCycle(members));
-    }
-  }
-  
-  // Get the next turn from the current cycle
-  const turn = schedule[0].shift();
-  
-  // Save the updated schedule
-  queueStore.setItem(channel, name, schedule);
-  queueStore.save();
-  
+  let schedule = getRotationSchedule(queueStore, channel, name, members, randomFn);
+  schedule = promoteCycleIfEmpty(schedule, members, randomFn);
+
+  const turn = schedule[0].shift() || null;
+  console.debug(`[DEBUG] Next user for '${name}':`, turn && turn.user);
+
+  persistSchedule(queueStore, channel, name, schedule);
   return turn;
 }
 
 /**
- * Handles user skipping logic by moving the skipped user to the back of their cycle.
- * If the user is at the end of a cycle, they get marked as "deferred" and moved to the next cycle.
- * 
- * @param {object} queueStore - The queue storage instance
- * @param {string} channel - The Slack channel ID
- * @param {string} name - The rotation name
- * @param {string} skippedUserId - The user ID being skipped
- * @param {object} config - The rotation configuration
- * @returns {{user: string, isDeferred: boolean} | null} The next user object or null if no members
+ * Handles user skipping logic by moving the skipped user within their cycle.
+ * If skipped from the end, they are deferred to next cycle.
+ *
+ * @param {object} queueStore         - The queue storage instance
+ * @param {string} channel            - The Slack channel ID
+ * @param {string} name               - The rotation name
+ * @param {string} skippedUserId      - The user ID being skipped
+ * @param {object} config             - The rotation configuration
+ * @param {string[]} config.members   - Array of user IDs
+ * @param {() => number} [randomFn]   - Optional PRNG for shuffle
+ * @returns {Turn|null}               - The next turn or null
  */
-function handleUserSkip(queueStore, channel, name, skippedUserId, config) {
-  const members = config.members || [];
-  let schedule = getRotationSchedule(queueStore, channel, name, members);
-  
-  // Add skipped user to the back of the current cycle
-  schedule[0].push({ user: skippedUserId, isDeferred: false });
-  
-  // If current cycle is now empty, promote next cycle
-  if (schedule[0].length === 0) {
-    schedule.shift();
-    if (schedule.length < 3) {
-      schedule.push(generateShuffledCycle(members));
-    }
+function handleUserSkip(queueStore, channel, name, skippedUserId, config, randomFn) {
+  const members = Array.isArray(config.members) ? config.members : [];
+  let schedule = getRotationSchedule(queueStore, channel, name, members, randomFn);
+
+  const cycle0 = schedule[0];
+  const origLen = cycle0.length;
+  const idx = cycle0.findIndex(t => t.user === skippedUserId);
+  if (idx === -1) {
+    console.warn(`[WARN] Skipped user '${skippedUserId}' not in current cycle.`);
+    return null;
   }
-  
-  // Get the next person
-  const nextTurn = schedule[0].shift();
-  
-  // Save the updated schedule
-  queueStore.setItem(channel, name, schedule);
-  queueStore.save();
-  
-  return nextTurn;
+
+  const [skippedTurn] = cycle0.splice(idx, 1);
+  // If was last in cycle, defer to next
+  if (idx === origLen - 1) {
+    skippedTurn.isDeferred = true;
+    if (schedule.length < 2) {
+      schedule.push(generateShuffledCycle(members, randomFn));
+    }
+    schedule[1].push(skippedTurn);
+  } else {
+    skippedTurn.isDeferred = false;
+    cycle0.push(skippedTurn);
+  }
+
+  // Then hand out the next turn
+  schedule = promoteCycleIfEmpty(schedule, members, randomFn);
+  const next = schedule[0].shift() || null;
+
+  persistSchedule(queueStore, channel, name, schedule);
+  return next;
 }
 
 /**
- * Handles future skip logic for picks that haven't happened yet.
- * Removes the user from their scheduled position and moves them to the back of their cycle.
- * 
- * @param {object} queueStore - The queue storage instance
- * @param {string} channel - The Slack channel ID
- * @param {string} name - The rotation name
- * @param {number} index - The index of the pick to skip (0-based)
- * @param {object} config - The rotation configuration
+ * Handles skipping a future pick by global index, moving them to back of their cycle.
+ *
+ * @param {object} queueStore         - The queue storage instance
+ * @param {string} channel            - The Slack channel ID
+ * @param {string} name               - The rotation name
+ * @param {number} index              - Global 0-based pick index across cycles
+ * @param {object} config             - The rotation configuration
+ * @param {string[]} config.members   - Array of user IDs
+ * @param {() => number} [randomFn]   - Optional PRNG for shuffle
  */
-function handleFutureSkip(queueStore, channel, name, index, config) {
-  const members = config.members || [];
-  let schedule = getRotationSchedule(queueStore, channel, name, members);
-  
-  const currentCycle = schedule[0];
+function handleFutureSkip(queueStore, channel, name, index, config, randomFn) {
+  const members = Array.isArray(config.members) ? config.members : [];
+  let schedule = getRotationSchedule(queueStore, channel, name, members, randomFn);
+
+  let cumulative = 0;
   let skippedTurn;
-  
-  // Handle skip within current cycle
-  if (index < currentCycle.length) {
-    skippedTurn = currentCycle.splice(index, 1)[0];
-    
-    // If this was the last item in the cycle, move to next cycle as deferred
-    if (index === currentCycle.length) {
-      if (schedule.length < 2) {
-        schedule.push(generateShuffledCycle(members));
+  for (let cycleIdx = 0; cycleIdx < schedule.length; cycleIdx++) {
+    const cycle = schedule[cycleIdx];
+    if (index < cumulative + cycle.length) {
+      const local = index - cumulative;
+      // Remove the skipped turn
+      [skippedTurn] = cycle.splice(local, 1);
+      // If was last in cycle, defer to next
+      if (local === cycle.length) { // after splice, cycle.length is one less
+        skippedTurn.isDeferred = true;
+        if (schedule.length < cycleIdx + 2) {
+          schedule.push(generateShuffledCycle(members, randomFn));
+        }
+        schedule[cycleIdx + 1].push(skippedTurn);
+      } else {
+        skippedTurn.isDeferred = false;
+        cycle.push(skippedTurn);
       }
-      schedule[1].push({ user: skippedTurn.user, isDeferred: true });
-    } else {
-      // Move to back of current cycle
-      currentCycle.push(skippedTurn);
+      break;
     }
-  } else {
-    // Handle skip in future cycles
-    let cumulativeIndex = currentCycle.length;
-    for (let i = 1; i < schedule.length; i++) {
-      const futureCycle = schedule[i];
-      if (index < cumulativeIndex + futureCycle.length) {
-        const indexInCycle = index - cumulativeIndex;
-        skippedTurn = futureCycle.splice(indexInCycle, 1)[0];
-        futureCycle.push(skippedTurn);
-        break;
-      }
-      cumulativeIndex += futureCycle.length;
-    }
+    cumulative += cycle.length;
   }
-  
-  // Save the updated schedule
-  queueStore.setItem(channel, name, schedule);
-  queueStore.save();
+
+  if (!skippedTurn) {
+    console.warn(`[WARN] Future skip index ${index} out of range.`);
+  }
+
+  persistSchedule(queueStore, channel, name, schedule);
+}
+
+/**
+ * Peeks at the next user in the rotation queue without removing them.
+ *
+ * @param {object} queueStore         - The queue storage instance
+ * @param {string} channel            - The Slack channel ID
+ * @param {string} name               - The rotation name
+ * @param {object} config             - The rotation configuration
+ * @param {string[]} config.members   - Array of user IDs
+ * @returns {Turn|null}               - The next turn or null
+ */
+function peekNextUser(queueStore, channel, name, config) {
+  const members = Array.isArray(config.members) ? config.members : [];
+  if (members.length === 0) return null;
+
+  const schedule = getRotationSchedule(queueStore, channel, name, members);
+  const nextCycle = schedule.find(c => c.length > 0) || [];
+  return nextCycle[0] || null;
 }
 
 module.exports = {
@@ -219,5 +240,6 @@ module.exports = {
   getRotationSchedule,
   getNextUser,
   handleUserSkip,
-  handleFutureSkip
-}; 
+  handleFutureSkip,
+  peekNextUser
+};

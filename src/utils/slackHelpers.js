@@ -97,22 +97,15 @@ class RateLimiter {
  * const blocks = buildPickBlocks('On-Call', 'U123', 'Etc/GMT-5', new Date(), false);
  * // Returns blocks for a message with Accept/Skip buttons
  */
-function buildPickBlocks(rotationName, userId, tz, pickDate = new Date(), expired = false) {
+function buildPickBlocks(rotationName, userId, tz, pickDate = new Date()) {
   const dateString = formatDateTz(pickDate, tz);
   const text = `*${rotationName}*: It's your turn, <@${userId}>!\n*Date*: ${dateString}`;
   const blocks = [
     { 
       type: 'section', 
       text: { type: 'mrkdwn', text } 
-    }
-  ];
-  if (expired) {
-    blocks.push({
-      type: 'section',
-      text: { type: 'plain_text', text: 'oops, pick expired' }
-    });
-  } else {
-    blocks.push({
+    },
+    {
       type: 'actions',
       block_id: `dill_confirm::${rotationName}`,
       elements: [
@@ -129,8 +122,8 @@ function buildPickBlocks(rotationName, userId, tz, pickDate = new Date(), expire
           action_id: 'skip'
         }
       ]
-    });
-  }
+    }
+  ];
   return blocks;
 }
 

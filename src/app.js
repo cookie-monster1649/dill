@@ -4,6 +4,9 @@
  * This is the core application that orchestrates all the services and
  * handles Slack interactions. It's designed to be modular, testable,
  * and easy to understand.
+ *
+ * TIP: For production, run this bot with a process manager (PM2, systemd, Docker, etc.)
+ * to ensure automatic restarts and crash notifications.
  */
 
 require('dotenv').config();
@@ -33,8 +36,10 @@ const {
 const { 
   getNextUser, 
   handleUserSkip, 
-  handleFutureSkip 
+  handleFutureSkip, 
+  peekNextUser 
 } = require('./utils/rotationHelpers');
+const { getUserNextPickDate } = require('./utils/meCommandHelpers');
 
 // Import configuration
 const config = require('../config');
@@ -93,7 +98,7 @@ class DillBot {
   initializeSlackApp() {
     const socketReceiver = new SocketModeReceiver({
       appToken: process.env.SLACK_APP_TOKEN,
-      logLevel: LogLevel.WARN,
+      logLevel: LogLevel.DEBUG, // Set to DEBUG for verbose logging
       // Add connection timeout and retry settings
       connectionTimeout: 30000, // 30 seconds
       maxReconnectionAttempts: 10,
@@ -136,11 +141,29 @@ class DillBot {
       token: process.env.SLACK_BOT_TOKEN,
       signingSecret: process.env.SLACK_SIGNING_SECRET,
       receiver: socketReceiver,
-      logLevel: LogLevel.INFO,
+      logLevel: LogLevel.DEBUG, // Set to DEBUG for verbose logging
     });
 
     // Set up all event handlers
     this.setupEventHandlers();
+
+    // Add a robust global error handler for all unhandled errors
+    this.app.error(async (error) => {
+      // Log the error with as much context as possible
+      console.error('[GLOBAL ERROR] Unhandled error in Slack Bolt app:', error);
+      // Attempt to notify the user if possible
+      if (error && error.context && error.context.body && error.context.body.user_id && error.context.body.channel_id) {
+        try {
+          await this.app.client.chat.postEphemeral({
+            channel: error.context.body.channel_id,
+            user: error.context.body.user_id,
+            text: ':x: Sorry, something went wrong with the bot. Please try again or contact support.'
+          });
+        } catch (notifyError) {
+          console.error('[GLOBAL ERROR] Failed to notify user of error:', notifyError);
+        }
+      }
+    });
   }
 
   /**
@@ -173,43 +196,70 @@ class DillBot {
    * Handles the main slash command with subcommands.
    */
   async handleSlashCommand({ ack, body, client, command }) {
-    await ack();
-    
-    const channel = body.channel_id;
-    const text = (command.text || '').trim();
-    const [subcommand, ...args] = text.split(' ');
-
-    switch (subcommand.toLowerCase()) {
-      case 'reset':
-        await this.handleResetCommand(client, body, channel, args);
-        break;
-      case 'help':
-        await this.handleHelpCommand(client, body, channel);
-        break;
-      case 'status':
-        await this.handleStatusCommand(client, body, channel);
-        break;
-      case 'pick':
-        await this.handlePickCommand(client, body, channel, args);
-        break;
-      case 'me':
-        await this.handleMeCommand(client, body, channel);
-        break;
-      case 'restore-backup':
-        await this.handleRestoreBackupCommand(client, body, channel);
-        break;
-      case 'delete-backup':
-        await this.handleDeleteBackupCommand(client, body, channel);
-        break;
-      case 'kill-kill-kill':
-        await this.handleKillKillKillCommand(client, body, channel, args);
-        break;
-      default:
-        if (text) {
-          await this.openNewRotationModal(client, body.trigger_id, channel, text);
-        } else {
-          await this.openSelectModal(client, body.trigger_id, channel);
+    try {
+      await ack();
+      const channel = body.channel_id;
+      const text = (command.text || '').trim();
+      const [subcommand, ...args] = text.split(' ');
+      console.log('[LOG] Slash command received:', { text, subcommand, args, channel, user: body.user_id });
+      try {
+        switch (subcommand.toLowerCase()) {
+          case 'reset':
+            await this.handleResetCommand(client, body, channel, args);
+            break;
+          case 'help':
+            await this.handleHelpCommand(client, body, channel);
+            break;
+          case 'status':
+            await this.handleStatusCommand(client, body, channel);
+            break;
+          case 'pick':
+            await this.handlePickCommand(client, body, channel, args);
+            break;
+          case 'me':
+            await this.handleMeCommand(client, body, channel);
+            break;
+          case 'restore-backup':
+            await this.handleRestoreBackupCommand(client, body, channel);
+            break;
+          case 'delete-backup':
+            await this.handleDeleteBackupCommand(client, body, channel);
+            break;
+          case 'kill-kill-kill':
+            await this.handleKillKillKillCommand(client, body, channel, args);
+            break;
+          default:
+            if (text) {
+              await this.openNewRotationModal(client, body.trigger_id, channel, text);
+            } else {
+              await this.openSelectModal(client, body.trigger_id, channel);
+            }
         }
+      } catch (error) {
+        console.error('[ERROR] Slash command failed:', error);
+        // Attempt to notify the user gracefully
+        try {
+          await client.chat.postEphemeral({
+            channel,
+            user: body.user_id,
+            text: ':x: Sorry, something went wrong handling your command. Please try again or contact support.'
+          });
+        } catch (notifyError) {
+          console.error('[ERROR] Failed to notify user of slash command error:', notifyError);
+        }
+      }
+    } catch (error) {
+      console.error('[ERROR] Slash command failed:', error);
+      // Attempt to notify the user gracefully
+      try {
+        await client.chat.postEphemeral({
+          channel,
+          user: body.user_id,
+          text: ':x: Sorry, something went wrong handling your command. Please try again or contact support.'
+        });
+      } catch (notifyError) {
+        console.error('[ERROR] Failed to notify user of slash command error:', notifyError);
+      }
     }
   }
 
@@ -217,169 +267,202 @@ class DillBot {
    * Handles the reset command for a rotation.
    */
   async handleResetCommand(client, body, channel, args) {
-    const rotationName = args.join(' ');
-    if (!rotationName) {
+    try {
+      const rotationName = args.join(' ');
+      if (!rotationName) {
+        return client.chat.postEphemeral({
+          channel, 
+          user: body.user_id, 
+          text: 'Please specify which rotation to reset. Usage: `/dill reset [rotation name]`'
+        });
+      }
+      // Use normalized matching
+      const allRotations = this.configStore.get(channel) || {};
+      const matchKey = Object.keys(allRotations).find(
+        k => normalizeRotationName(k) === normalizeRotationName(rotationName)
+      );
+      const cfg = matchKey ? this.configStore.getItem(channel, matchKey) : null;
+      if (!cfg) {
+        return client.chat.postEphemeral({
+          channel, 
+          user: body.user_id, 
+          text: `Could not find a rotation named *${rotationName}*.`
+        });
+      }
+      
+      const members = cfg.members || [];
+      if (members.length < 2) {
+        return client.chat.postEphemeral({
+          channel, 
+          user: body.user_id, 
+          text: `The *${rotationName}* rotation has too few members to reset.`
+        });
+      }
+      
+      // Reset the rotation schedule
+      const { generateShuffledCycle } = require('./utils/rotationHelpers');
+      const newSchedule = [
+        generateShuffledCycle(members),
+        generateShuffledCycle(members),
+        generateShuffledCycle(members)
+      ];
+      
+      this.queueStore.setItem(channel, rotationName, newSchedule);
+      this.queueStore.save();
+      
+      // Create backup after reset
+      await this.createBackup();
+      
+      const newOrder = newSchedule[0].map((turn, i) => `${i+1}. <@${turn.user}>`).join('\n');
       return client.chat.postEphemeral({
         channel, 
         user: body.user_id, 
-        text: 'Please specify which rotation to reset. Usage: `/dill reset [rotation name]`'
+        text: `✅ The queue for *${rotationName}* has been reset and randomized.\n\nNew order:\n${newOrder}`
       });
+    } catch (error) {
+      console.error('[ERROR] handleResetCommand failed:', error);
+      throw error;
     }
-    
-    const cfg = this.configStore.getItem(channel, rotationName);
-    if (!cfg) {
-      return client.chat.postEphemeral({
-        channel, 
-        user: body.user_id, 
-        text: `Could not find a rotation named *${rotationName}*.`
-      });
-    }
-    
-    const members = cfg.members || [];
-    if (members.length < 2) {
-      return client.chat.postEphemeral({
-        channel, 
-        user: body.user_id, 
-        text: `The *${rotationName}* rotation has too few members to reset.`
-      });
-    }
-    
-    // Reset the rotation schedule
-    const { generateShuffledCycle } = require('./utils/rotationHelpers');
-    const newSchedule = [
-      generateShuffledCycle(members),
-      generateShuffledCycle(members),
-      generateShuffledCycle(members)
-    ];
-    
-    this.queueStore.setItem(channel, rotationName, newSchedule);
-    this.queueStore.save();
-    
-    // Create backup after reset
-    await this.createBackup();
-    
-    const newOrder = newSchedule[0].map((turn, i) => `${i+1}. <@${turn.user}>`).join('\n');
-    return client.chat.postEphemeral({
-      channel, 
-      user: body.user_id, 
-      text: `✅ The queue for *${rotationName}* has been reset and randomized.\n\nNew order:\n${newOrder}`
-    });
   }
 
   /**
    * Handles the help command.
    */
   async handleHelpCommand(client, body, channel) {
-    const allRotations = this.configStore.get(channel);
-    const rotationNames = Object.keys(allRotations || {});
-    
-    let helpText = '*Dill Bot Help*\n' +
-      '• `/dill`: Opens the main interactive modal to view and manage all rotations.\n' +
-      '• `/dill help`: Displays this help message. Nuh doi.\n' +
-      '• `/dill pick [rotation-name]`: Manually triggers a pick from the specified rotation.\n' +
-      '• `/dill reset [rotation-name]`: Instantly resets and randomizes the order of a rotation\'s queue.\n' +
-      '• `/dill me`: Shows your next scheduled pick in rotations you belong to.\n' +
-      '• `/dill status`: Shows bot status and statistics.\n' +
-      '• `/dill restore-backup`: Restores all Dill data from the most recent backup in the configured Slack backup channel (if enabled).\n' +
-      '• `/dill delete-backup`: Deletes all Dill backup messages from the configured Slack backup channel (if enabled). Use with caution.\n' +
-      '• `/dill kill-kill-kill`: *Danger zone!* Wipes all Dill data and backups, resetting the bot to a clean slate.';
+    try {
+      const allRotations = this.configStore.get(channel);
+      const rotationNames = Object.keys(allRotations || {});
       
-    
-    if (rotationNames.length > 0) {
-      helpText += '\n\n*Available rotations in this channel:*\n' + 
-        rotationNames.map(name => `• \`${name}\``).join('\n');
+      let helpText = '*Dill Bot Help*\n' +
+        '• `/dill`: Opens the main interactive modal to view and manage all rotations.\n' +
+        '• `/dill help`: Displays this help message. Nuh doi.\n' +
+        '• `/dill pick [rotation-name]`: Manually triggers a pick from the specified rotation.\n' +
+        '• `/dill reset [rotation-name]`: Instantly resets and randomizes the order of a rotation\'s queue.\n' +
+        '• `/dill me`: Shows your next scheduled pick in rotations you belong to.\n' +
+        '• `/dill status`: Shows bot status and statistics.\n' +
+        '• `/dill restore-backup`: Restores all Dill data from the most recent backup in the configured Slack backup channel (if enabled).\n' +
+        '• `/dill delete-backup`: Deletes all Dill backup messages from the configured Slack backup channel (if enabled). Use with caution.\n' +
+        '• `/dill kill-kill-kill`: *Danger zone!* Wipes all Dill data and backups, resetting the bot to a clean slate.';
+        
+      
+      if (rotationNames.length > 0) {
+        helpText += '\n\n*Available rotations in this channel:*\n' + 
+          rotationNames.map(name => `• \`${name}\``).join('\n');
+      }
+      
+      return client.chat.postEphemeral({
+        channel,
+        user: body.user_id,
+        text: helpText
+      });
+    } catch (error) {
+      console.error('[ERROR] handleHelpCommand failed:', error);
+      throw error;
     }
-    
-    return client.chat.postEphemeral({
-      channel,
-      user: body.user_id,
-      text: helpText
-    });
   }
 
   /**
    * Handles the status command.
    */
   async handleStatusCommand(client, body, channel) {
-    const allRotations = this.configStore.get(channel);
-    const rotationNames = Object.keys(allRotations || {});
-    const totalRotations = rotationNames.length;
-    const totalScheduledJobs = this.schedulerService.getActiveJobCount();
-    
-    const statusText = `*Dill Bot Status*\n` +
-      `• Active rotations: ${totalRotations}\n` +
-      `• Scheduled jobs: ${totalScheduledJobs}\n` +
-      `• Uptime: ${Math.floor(process.uptime() / 60)} minutes\n` +
-      `• Memory usage: ${Math.round(process.memoryUsage().heapUsed / 1024 / 1024)}MB`;
-    
-    return client.chat.postEphemeral({
-      channel,
-      user: body.user_id,
-      text: statusText
-    });
+    try {
+      const allRotations = this.configStore.get(channel);
+      const rotationNames = Object.keys(allRotations || {});
+      const totalRotations = rotationNames.length;
+      const totalScheduledJobs = this.schedulerService.getActiveJobCount();
+      
+      const statusText = `*Dill Bot Status*\n` +
+        `• Active rotations: ${totalRotations}\n` +
+        `• Scheduled jobs: ${totalScheduledJobs}\n` +
+        `• Uptime: ${Math.floor(process.uptime() / 60)} minutes\n` +
+        `• Memory usage: ${Math.round(process.memoryUsage().heapUsed / 1024 / 1024)}MB`;
+      
+      return client.chat.postEphemeral({
+        channel,
+        user: body.user_id,
+        text: statusText
+      });
+    } catch (error) {
+      console.error('[ERROR] handleStatusCommand failed:', error);
+      throw error;
+    }
   }
 
   /**
    * Handles the pick command.
    */
   async handlePickCommand(client, body, channel, args) {
-    const rotationName = args.join(' ');
-    if (!rotationName) {
-      return client.chat.postEphemeral({
-        channel, 
-        user: body.user_id, 
-        text: 'Please specify which rotation to pick from. Usage: `/dill pick [rotation name]`'
-      });
-    }
-
-    const cfg = this.configStore.getItem(channel, rotationName);
-    if (cfg) {
-      // Check if a pick was already accepted for this rotation today
-      const today = new Date();
-      const todayISO = today.toISOString().split('T')[0];
-      const events = this.analyticsService.analyticsStore.getItem('events', todayISO) || [];
-      let acceptedToday = false;
-      
-      // Find if a pick for today was accepted for this rotation
-      for (const e of events) {
-        if (e.type === 'pick_accepted' && e.data.channelId === channel && e.data.name === rotationName) {
-          acceptedToday = true;
-          break;
-        }
-      }
-      
-      if (acceptedToday) {
+    try {
+      const rotationName = args.join(' ');
+      if (!rotationName) {
         return client.chat.postEphemeral({
-          channel,
-          user: body.user_id,
-          text: `:warning: A pick for rotation *${rotationName}* was already accepted today. You cannot trigger another pick for the same rotation on the same day.`
-        });
-      }
-
-      // Determine if today is a scheduled day
-      const weekdayMap = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-      const todayDay = weekdayMap[today.getDay()];
-      if (!cfg.days.includes(todayDay)) {
-        await client.chat.postEphemeral({
-          channel,
-          user: body.user_id,
-          text: `:warning: You are manually triggering a pick on a non-scheduled day (*${todayDay}*). The queue will advance and the next pick will be for the next scheduled day. If this was not intended, consider waiting until a scheduled day.`
-        });
-      } else {
-        await client.chat.postEphemeral({
           channel, 
           user: body.user_id, 
-          text: `Manually starting rotation *${rotationName}*...`
+          text: 'Please specify which rotation to pick from. Usage: `/dill pick [rotation name]`'
         });
       }
-      const result = await this.startPick(channel, rotationName, today);
-      return result;
-    } else {
-      return client.chat.postEphemeral({
-        channel, 
-        user: body.user_id, 
-        text: `Could not find a rotation named *${rotationName}*.`
-      });
+      // Use normalized matching
+      const allRotations = this.configStore.get(channel) || {};
+      const matchKey = Object.keys(allRotations).find(
+        k => normalizeRotationName(k) === normalizeRotationName(rotationName)
+      );
+      const cfg = matchKey ? this.configStore.getItem(channel, matchKey) : null;
+      if (cfg) {
+        // Check if a pick was already accepted for this rotation today
+        const today = new Date();
+        const todayISO = today.toISOString().split('T')[0];
+        const events = this.analyticsService.analyticsStore.getItem('events', todayISO) || [];
+        let acceptedToday = false;
+        
+        // Find if a pick for today was accepted for this rotation
+        for (const e of events) {
+          if (e.type === 'pick_accepted' && e.data.channelId === channel && normalizeRotationName(e.data.name) === normalizeRotationName(rotationName)) {
+            acceptedToday = true;
+            break;
+          }
+        }
+        
+        if (acceptedToday) {
+          return client.chat.postEphemeral({
+            channel,
+            user: body.user_id,
+            text: `:warning: A pick for rotation *${rotationName}* was already accepted today. You cannot trigger another pick for the same rotation on the same day.`
+          });
+        }
+
+        // Determine if today is a scheduled day
+        const weekdayMap = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+        const todayDay = weekdayMap[today.getDay()];
+        if (!cfg.days.includes(todayDay)) {
+          await client.chat.postEphemeral({
+            channel,
+            user: body.user_id,
+            text: `:warning: You are manually triggering a pick on a non-scheduled day (*${todayDay}*). The queue will advance and the next pick will be for the next scheduled day. If this was not intended, consider waiting until a scheduled day.`
+          });
+        } else {
+          await client.chat.postEphemeral({
+            channel, 
+            user: body.user_id, 
+            text: `Manually starting rotation *${rotationName}*...`
+          });
+        }
+        // FIX: Pass matchKey (the config key) to startPick, not the user input
+        const result = await this.startPick(channel, matchKey, today);
+        return result;
+      } else {
+        // Debug log for failed match
+        const attempted = normalizeRotationName(rotationName);
+        const available = Object.keys(allRotations).map(k => `${k} => ${normalizeRotationName(k)}`).join(', ');
+        console.warn(`[WARN] Could not find rotation. Attempted: '${attempted}'. Available: ${available}`);
+        return client.chat.postEphemeral({
+          channel, 
+          user: body.user_id, 
+          text: `Could not find a rotation named *${rotationName}*.`
+        });
+      }
+    } catch (error) {
+      console.error('[ERROR] handlePickCommand failed:', error);
+      throw error;
     }
   }
 
@@ -388,76 +471,110 @@ class DillBot {
    */
   async handleMeCommand(client, body, channel) {
     const userId = body.user_id;
-    const allRotations = this.configStore.get(channel);
-    let userScheduleText = [];
-
-    for (const name of Object.keys(allRotations)) {
-      const cfg = allRotations[name];
-      if (cfg.members?.includes(userId)) {
-        const schedule = this.getRotationSchedule(channel, name, cfg.members);
-        const flatQueue = schedule.flat();
-        const userIndex = flatQueue.findIndex(turn => turn.user === userId);
-
-        if (userIndex !== -1) {
-          const nextOccurrences = getNextOccurrences(cfg, userIndex + 1, cfg.startFromDate || undefined);
-          if (nextOccurrences.length > userIndex) {
-            const nextDate = formatDate(nextOccurrences[userIndex]);
-            userScheduleText.push(`• *${name}*: Your next turn is on *${nextDate}*`);
+    console.log('[LOG] Entered handleMeCommand', { userId, channel });
+    console.log('[LOG] About to fetch allRotations');
+    let allRotations;
+    try {
+      allRotations = this.configStore.get(channel);
+      console.log('[LOG] allRotations:', allRotations);
+    } catch (err) {
+      console.error('[ERROR] Exception when fetching allRotations:', err);
+      throw err;
+    }
+    try {
+      let userScheduleText = [];
+      const MAX_LOOKAHEAD = 30;
+      for (const name of Object.keys(allRotations)) {
+        try {
+          const cfg = allRotations[name];
+          console.log('[LOG] Checking rotation:', { name, cfg });
+          if (cfg.members?.includes(userId)) {
+            console.log('[LOG] User is a member of rotation:', name);
+            const schedule = this.getRotationSchedule(channel, name, cfg.members);
+            const nextPickDate = getUserNextPickDate(schedule, cfg, userId, MAX_LOOKAHEAD);
+            if (nextPickDate) {
+              const nextDateStr = formatDate(nextPickDate);
+              console.log('[LOG] nextPickDate:', nextDateStr, 'for user:', userId);
+              userScheduleText.push(`• *${name}*: Your next turn is on *${nextDateStr}*`);
+            } else {
+              userScheduleText.push(`• *${name}*: You are not scheduled in the next ${MAX_LOOKAHEAD} picks.`);
+              console.warn(`[WARN] User ${userId} not found in next ${MAX_LOOKAHEAD} picks for rotation ${name}`);
+            }
           }
+        } catch (err) {
+          console.error('[ERROR] Exception in rotation loop for', name, err);
+          throw err;
         }
       }
+      const responseText = userScheduleText.length > 0
+        ? `Here are your upcoming rotation duties in this channel:\n${userScheduleText.join('\n')}`
+        : "You are not currently a member of any active rotations in this channel.";
+      console.log('[LOG] About to send postEphemeral in handleMeCommand', { userId, channel, responseText });
+      await client.chat.postEphemeral({ channel, user: userId, text: responseText });
+      console.log('[LOG] postEphemeral sent successfully in handleMeCommand', { userId, channel });
+      console.log('[LOG] handleMeCommand completed without error', { userId, channel });
+    } catch (error) {
+      console.error(`[ERROR] handleMeCommand failed for user ${userId} in channel ${channel}:`, error);
+      try {
+        await client.chat.postEphemeral({
+          channel,
+          user: userId,
+          text: ':x: Sorry, something went wrong while fetching your rotation schedule. Please check your rotation configuration or contact support.'
+        });
+      } catch (notifyError) {
+        console.error('[ERROR] Failed to notify user of handleMeCommand error:', notifyError);
+      }
     }
-
-    const responseText = userScheduleText.length > 0
-      ? `Here are your upcoming rotation duties in this channel:\n${userScheduleText.join('\n')}`
-      : "You are not currently a member of any active rotations in this channel.";
-
-    await client.chat.postEphemeral({ channel, user: userId, text: responseText });
   }
 
   /**
    * Handles the restore-backup command.
    */
   async handleRestoreBackupCommand(client, body, channel) {
-    if (!this.persistentStorageService) {
-      await client.chat.postEphemeral({
-        channel,
-        user: body.user_id,
-        text: ':warning: Persistent storage is not enabled or not initialized. Cannot restore from backup.'
-      });
-      return;
-    }
-    await client.chat.postEphemeral({
-      channel,
-      user: body.user_id,
-      text: ':hourglass: Attempting to restore from the latest Slack backup...'
-    });
     try {
-      const backup = await this.persistentStorageService.loadFromSlack();
-      if (backup) {
-        const restored = this.persistentStorageService.restoreFromDump(backup);
-        if (restored) {
-          await client.chat.postEphemeral({
-            channel,
-            user: body.user_id,
-            text: ':white_check_mark: Successfully restored from the latest Slack backup!'
-          });
-          // Optionally, re-schedule all jobs after restore
-          this.scheduleAll();
-          return;
-        }
+      if (!this.persistentStorageService) {
+        await client.chat.postEphemeral({
+          channel,
+          user: body.user_id,
+          text: ':warning: Persistent storage is not enabled or not initialized. Cannot restore from backup.'
+        });
+        return;
       }
       await client.chat.postEphemeral({
         channel,
         user: body.user_id,
-        text: ':warning: No valid backup found or failed to restore from Slack.'
+        text: ':hourglass: Attempting to restore from the latest Slack backup...'
       });
+      try {
+        const backup = await this.persistentStorageService.loadFromSlack();
+        if (backup) {
+          const restored = this.persistentStorageService.restoreFromDump(backup);
+          if (restored) {
+            await client.chat.postEphemeral({
+              channel,
+              user: body.user_id,
+              text: ':white_check_mark: Successfully restored from the latest Slack backup!'
+            });
+            // Optionally, re-schedule all jobs after restore
+            this.scheduleAll();
+            return;
+          }
+        }
+        await client.chat.postEphemeral({
+          channel,
+          user: body.user_id,
+          text: ':warning: No valid backup found or failed to restore from Slack.'
+        });
+      } catch (error) {
+        await client.chat.postEphemeral({
+          channel,
+          user: body.user_id,
+          text: `:x: Error restoring from backup: ${error.message}`
+        });
+      }
     } catch (error) {
-      await client.chat.postEphemeral({
-        channel,
-        user: body.user_id,
-        text: `:x: Error restoring from backup: ${error.message}`
-      });
+      console.error('[ERROR] handleRestoreBackupCommand failed:', error);
+      throw error;
     }
   }
 
@@ -465,97 +582,107 @@ class DillBot {
    * Handles the delete-backup command (shows confirmation modal).
    */
   async handleDeleteBackupCommand(client, body, channel) {
-    if (!this.persistentStorageService) {
-      await client.chat.postEphemeral({
-        channel,
-        user: body.user_id,
-        text: ':warning: Persistent storage is not enabled or not initialized. Cannot delete backups.'
-      });
-      return;
-    }
-    await client.views.open({
-      trigger_id: body.trigger_id,
-      view: {
-        type: 'modal',
-        callback_id: 'delete_backup_confirm',
-        private_metadata: JSON.stringify({ channel, user: body.user_id }),
-        title: { type: 'plain_text', text: 'Delete All Backups?' },
-        submit: { type: 'plain_text', text: 'Delete All' },
-        close: { type: 'plain_text', text: 'Cancel' },
-        blocks: [
-          {
-            type: 'section',
-            text: { type: 'mrkdwn', text: ':warning: *Are you sure you want to delete ALL Dill backups from the backup channel?*\n\nThis action cannot be undone.' }
-          }
-        ]
+    try {
+      if (!this.persistentStorageService) {
+        await client.chat.postEphemeral({
+          channel,
+          user: body.user_id,
+          text: ':warning: Persistent storage is not enabled or not initialized. Cannot delete backups.'
+        });
+        return;
       }
-    });
+      await client.views.open({
+        trigger_id: body.trigger_id,
+        view: {
+          type: 'modal',
+          callback_id: 'delete_backup_confirm',
+          private_metadata: JSON.stringify({ channel, user: body.user_id }),
+          title: { type: 'plain_text', text: 'Delete All Backups?' },
+          submit: { type: 'plain_text', text: 'Delete All' },
+          close: { type: 'plain_text', text: 'Cancel' },
+          blocks: [
+            {
+              type: 'section',
+              text: { type: 'mrkdwn', text: ':warning: *Are you sure you want to delete ALL Dill backups from the backup channel?*\n\nThis action cannot be undone.' }
+            }
+          ]
+        }
+      });
+    } catch (error) {
+      console.error('[ERROR] handleDeleteBackupCommand failed:', error);
+      throw error;
+    }
   }
 
   /**
    * Handles the confirmation modal for deleting all backups.
    */
   async handleDeleteBackupConfirm({ ack, body, view, client }) {
-    await ack();
-    let meta;
     try {
-      meta = JSON.parse(view.private_metadata);
-    } catch {
-      meta = {};
-    }
-    const channel = meta.channel;
-    const user = meta.user;
-    if (!this.persistentStorageService) {
+      await ack();
+      let meta;
+      try {
+        meta = JSON.parse(view.private_metadata);
+      } catch {
+        meta = {};
+      }
+      const channel = meta.channel;
+      const user = meta.user;
+      if (!this.persistentStorageService) {
+        await client.chat.postEphemeral({
+          channel,
+          user,
+          text: ':warning: Persistent storage is not enabled or not initialized. Cannot delete backups.'
+        });
+        return;
+      }
+      // Notify user that deletion is starting
       await client.chat.postEphemeral({
         channel,
         user,
-        text: ':warning: Persistent storage is not enabled or not initialized. Cannot delete backups.'
+        text: ':hourglass: Deleting all Dill backups from the backup channel...'
       });
-      return;
-    }
-    // Notify user that deletion is starting
-    await client.chat.postEphemeral({
-      channel,
-      user,
-      text: ':hourglass: Deleting all Dill backups from the backup channel...'
-    });
-    try {
-      // Fetch all messages from the backup channel
-      const storageChannelId = this.persistentStorageService.storageChannelId;
-      let hasMore = true;
-      let cursor = undefined;
-      let deletedCount = 0;
-      while (hasMore) {
-        const result = await this.app.client.conversations.history({
-          channel: storageChannelId,
-          limit: 200,
-          cursor
-        });
-        for (const msg of result.messages) {
-          // Only delete messages posted by Dill and containing backup markers
-          if (msg.bot_id && msg.text && msg.text.includes('Dill Bot Database Backup')) {
-            try {
-              await this.app.client.chat.delete({ channel: storageChannelId, ts: msg.ts });
-              deletedCount++;
-            } catch (err) {
-              // Ignore errors for already deleted messages
+      try {
+        // Fetch all messages from the backup channel
+        const storageChannelId = this.persistentStorageService.storageChannelId;
+        let hasMore = true;
+        let cursor = undefined;
+        let deletedCount = 0;
+        while (hasMore) {
+          const result = await this.app.client.conversations.history({
+            channel: storageChannelId,
+            limit: 200,
+            cursor
+          });
+          for (const msg of result.messages) {
+            // Only delete messages posted by Dill and containing backup markers
+            if (msg.bot_id && msg.text && msg.text.includes('Dill Bot Database Backup')) {
+              try {
+                await this.app.client.chat.delete({ channel: storageChannelId, ts: msg.ts });
+                deletedCount++;
+              } catch (err) {
+                // Ignore errors for already deleted messages
+              }
             }
           }
+          hasMore = result.has_more;
+          cursor = result.response_metadata?.next_cursor;
         }
-        hasMore = result.has_more;
-        cursor = result.response_metadata?.next_cursor;
+        await client.chat.postEphemeral({
+          channel,
+          user,
+          text: `:white_check_mark: Deleted ${deletedCount} Dill backup messages from the backup channel.`
+        });
+      } catch (error) {
+        await client.chat.postEphemeral({
+          channel,
+          user,
+          text: `:x: Error deleting backups: ${error.message}`
+        });
       }
-      await client.chat.postEphemeral({
-        channel,
-        user,
-        text: `:white_check_mark: Deleted ${deletedCount} Dill backup messages from the backup channel.`
-      });
     } catch (error) {
-      await client.chat.postEphemeral({
-        channel,
-        user,
-        text: `:x: Error deleting backups: ${error.message}`
-      });
+      console.error('[ERROR] handleDeleteBackupConfirm failed:', error);
+      throw error;
     }
   }
 
@@ -563,53 +690,58 @@ class DillBot {
    * Handles the kill-kill-kill command to erase all data and backups.
    */
   async handleKillKillKillCommand(client, body, channel, args) {
-    const userId = body.user_id;
-    // Require explicit confirmation
-    if (args[0] !== 'confirm') {
-      return client.chat.postEphemeral({
-        channel,
-        user: userId,
-        text: ':warning: *DANGER ZONE!* This will erase ALL Dill data and backups.\nTo confirm, type: `/dill kill-kill-kill confirm`'
-      });
-    }
-    const fs = require('fs');
-    const files = ['configs.json', 'rotations.json', 'activestate.json', 'analytics.json'];
-    let errors = [];
-    // Overwrite all persistent files with empty JSON objects
-    for (const file of files) {
-      try {
-        fs.writeFileSync(file, '{}');
-      } catch (e) {
-        errors.push(`Failed to clear ${file}: ${e.message}`);
+    try {
+      const userId = body.user_id;
+      // Require explicit confirmation
+      if (args[0] !== 'confirm') {
+        return client.chat.postEphemeral({
+          channel,
+          user: userId,
+          text: ':warning: *DANGER ZONE!* This will erase ALL Dill data and backups.\nTo confirm, type: `/dill kill-kill-kill confirm`'
+        });
       }
-    }
-    // Clear in-memory stores
-    this.configStore.data = {};
-    this.queueStore.data = {};
-    this.stateStore.data = {};
-    if (this.analyticsService && this.analyticsService.analyticsStore) {
-      this.analyticsService.analyticsStore.data = {};
-    }
-    // Delete all Slack backups if persistent storage is enabled
-    if (this.persistentStorageService && this.persistentStorageService.deleteAllBackups) {
-      try {
-        await this.persistentStorageService.deleteAllBackups();
-      } catch (e) {
-        errors.push(`Failed to delete Slack backups: ${e.message}`);
+      const fs = require('fs');
+      const files = ['configs.json', 'rotations.json', 'activestate.json', 'analytics.json'];
+      let errors = [];
+      // Overwrite all persistent files with empty JSON objects
+      for (const file of files) {
+        try {
+          fs.writeFileSync(file, '{}');
+        } catch (e) {
+          errors.push(`Failed to clear ${file}: ${e.message}`);
+        }
       }
-    }
-    if (errors.length === 0) {
-      await client.chat.postEphemeral({
-        channel,
-        user: userId,
-        text: ':white_check_mark: All Dill data and backups have been erased. The bot is now reset to a clean slate.'
-      });
-    } else {
-      await client.chat.postEphemeral({
-        channel,
-        user: userId,
-        text: ':warning: Some errors occurred during reset:\n' + errors.join('\n')
-      });
+      // Clear in-memory stores
+      this.configStore.data = {};
+      this.queueStore.data = {};
+      this.stateStore.data = {};
+      if (this.analyticsService && this.analyticsService.analyticsStore) {
+        this.analyticsService.analyticsStore.data = {};
+      }
+      // Delete all Slack backups if persistent storage is enabled
+      if (this.persistentStorageService && this.persistentStorageService.deleteAllBackups) {
+        try {
+          await this.persistentStorageService.deleteAllBackups();
+        } catch (e) {
+          errors.push(`Failed to delete Slack backups: ${e.message}`);
+        }
+      }
+      if (errors.length === 0) {
+        await client.chat.postEphemeral({
+          channel,
+          user: userId,
+          text: ':white_check_mark: All Dill data and backups have been erased. The bot is now reset to a clean slate.'
+        });
+      } else {
+        await client.chat.postEphemeral({
+          channel,
+          user: userId,
+          text: ':warning: Some errors occurred during reset:\n' + errors.join('\n')
+        });
+      }
+    } catch (error) {
+      console.error('[ERROR] handleKillKillKillCommand failed:', error);
+      throw error;
     }
   }
 
@@ -703,12 +835,15 @@ class DillBot {
 
         if (cfg.days?.length > 0 && cfg.time && cfg.tz && members.length > 0) {
           try {
-            // --- BEGIN CYCLE-AWARE, README-ALIGNED OVERVIEW LOGIC ---
-            const analytics = this.analyticsService;
+            // --- BEGIN ROBUST, STABLE OVERVIEW LOGIC ---
+            const { DateTime } = require('luxon');
+            const { getNextOccurrences, formatDateTz, getIsoDateTz } = require('./utils/dateHelpers');
+
             // Use rotation timezone for all date logic
-            const nowTz = require('luxon').DateTime.now().setZone(cfg.tz);
+            const nowTz = DateTime.now().setZone(cfg.tz);
             const todayStr = formatDateTz(nowTz, cfg.tz);
             const todayISO = getIsoDateTz(nowTz, cfg.tz);
+            const analytics = this.analyticsService;
             const events = analytics.analyticsStore.getItem('events', todayISO) || [];
             let acceptedTodayUser = null;
             let acceptedToday = false;
@@ -719,106 +854,92 @@ class DillBot {
                 break;
               }
             }
-            // Get cycles
-            const cycles = [schedule[0] || [], schedule[1] || []];
-            let currentCycle = cycles[0];
-            const nextCycle = cycles[1];
-            // Generate enough pick dates for both cycles
-            const numPicks = (cfg.show_full_cycle ? (currentCycle.length + nextCycle.length) : config.MAX_DISPLAY_ITEMS);
-            let occurrences = getNextOccurrences(cfg, numPicks);
-            if (cfg.startFromDate) {
-              occurrences = getNextOccurrences(cfg, numPicks, cfg.startFromDate);
-            }
-            // --- NEW: Find the user currently out for acceptance (pending pick) ---
-            let pendingPickUser = null;
-            let pendingPickIsDeferred = false;
-            let pendingPickMsgTs = null;
-            const activePicks = this.timeoutService.getActivePicks();
-            for (const pick of activePicks) {
-              if (pick.channelId === channel && pick.name === name) {
-                // Only show as pending if the pick is for today
-                const pickDateStr = formatDateTz(nowTz, cfg.tz); // always today
-                // (If you want to be stricter, you could store the pick date in pick and compare)
-                pendingPickUser = pick.user;
-                pendingPickIsDeferred = pick.isDeferred || false;
-                pendingPickMsgTs = pick.messageTs;
-                break;
-              }
-            }
-            // Build display rows: today (if relevant), then current, divider, then next
-            let displayRows = [];
-            let occIdx = 0;
-            // 1. Handle today's pick if today is a pick day (in rotation tz)
-            let todayHandled = false;
-            if (occurrences.length > 0 && formatDateTz(occurrences[0], cfg.tz) === todayStr) {
+
+            // Determine anchor date for next picks
+            let anchorDate = nowTz;
+            if (cfg.days?.includes(nowTz.toFormat('ccc').toLowerCase().slice(0,3))) {
               if (acceptedToday) {
-                // Accepted today: show as accepted
-                displayRows.push({
-                  date: occurrences[0],
-                  user: acceptedTodayUser,
-                  status: 'accepted',
-                  isDeferred: false, // Could be improved if you want to track
-                  skipIndex: 0,
-                  cycle: 'current'
-                });
-                occIdx = 1;
-              } else if (pendingPickUser) {
-                // There is a pick out for acceptance: show as pending
-                displayRows.push({
-                  date: occurrences[0],
-                  user: pendingPickUser,
-                  status: 'pending',
-                  isDeferred: pendingPickIsDeferred,
-                  skipIndex: 0,
-                  cycle: 'current'
-                });
-                occIdx = 1;
-              } else {
-                // Fallback removed: do not display anything for today if no accepted or pending pick
-                // (No displayRows.push here)
-                occIdx = 1;
+                // If today's pick is accepted, anchor from next valid pick day
+                anchorDate = nowTz.plus({ days: 1 });
+                while (!cfg.days.includes(anchorDate.toFormat('ccc').toLowerCase().slice(0,3))) {
+                  anchorDate = anchorDate.plus({ days: 1 });
+                }
+              } // else, today is a pick day and not accepted: anchor from today
+            } else {
+              // Today is not a pick day: anchor from next valid pick day
+              anchorDate = nowTz.plus({ days: 1 });
+              while (!cfg.days.includes(anchorDate.toFormat('ccc').toLowerCase().slice(0,3))) {
+                anchorDate = anchorDate.plus({ days: 1 });
               }
-              todayHandled = true;
             }
-            // 2. Current cycle (skip today's pick if already shown)
-            // If pendingPickUser is set, skip them in the queue display
-            let skipUserId = null;
-            if (!acceptedToday && pendingPickUser) {
-              skipUserId = pendingPickUser;
+
+            // Generate enough pick dates for the current queue
+            const members = cfg.members || [];
+            const schedule = this.getRotationSchedule(channel, name, members);
+            const currentCycle = schedule[0] || [];
+            const nextCycle = schedule[1] || [];
+            let displayCount;
+            if (cfg.show_full_cycle) {
+              displayCount = currentCycle.length + nextCycle.length;
+            } else {
+              displayCount = currentCycle.length;
             }
-            for (let i = (todayHandled ? 1 : 0); i < currentCycle.length && occIdx < occurrences.length; i++, occIdx++) {
-              if (skipUserId && currentCycle[i].user === skipUserId) continue;
-              displayRows.push({
-                date: occurrences[occIdx],
-                user: currentCycle[i].user,
-                status: 'future',
-                isDeferred: currentCycle[i].isDeferred || false,
-                skipIndex: i,
-                cycle: 'current'
-              });
+            const occurrences = getNextOccurrences(cfg, displayCount, anchorDate.toJSDate());
+
+            // Debug logging for rotation config and queue state
+            console.log(`[DEBUG] Overview for rotation '${name}':`);
+            console.log(`[DEBUG]   cfg:`, JSON.stringify(cfg));
+            console.log(`[DEBUG]   members:`, JSON.stringify(members));
+            console.log(`[DEBUG]   currentCycle:`, JSON.stringify(currentCycle));
+            console.log(`[DEBUG]   currentCycle.length:`, currentCycle.length);
+            console.log(`[DEBUG]   occurrences:`, JSON.stringify(occurrences));
+            console.log(`[DEBUG]   occurrences.length:`, occurrences.length);
+
+            // Build display rows: assign each member their date
+            let displayRows = [];
+            if (currentCycle.length === 0 && nextCycle.length === 0) {
+              displayRows.push({ empty: true });
+            } else {
+              // Current cycle
+              for (let i = 0; i < currentCycle.length && i < occurrences.length; i++) {
+                displayRows.push({
+                  date: occurrences[i],
+                  user: currentCycle[i].user,
+                  status: 'future',
+                  isDeferred: currentCycle[i].isDeferred || false,
+                  skipIndex: i,
+                  cycle: 'current'
+                });
+              }
+              // Divider between cycles if showing full cycle and nextCycle exists
+              if (cfg.show_full_cycle && nextCycle.length > 0) {
+                displayRows.push({ divider: true });
+                // Next cycle
+                for (let j = 0; j < nextCycle.length && (currentCycle.length + j) < occurrences.length; j++) {
+                  displayRows.push({
+                    date: occurrences[currentCycle.length + j],
+                    user: nextCycle[j].user,
+                    status: 'future',
+                    isDeferred: nextCycle[j].isDeferred || false,
+                    skipIndex: currentCycle.length + j,
+                    cycle: 'next'
+                  });
+                }
+              }
             }
-            // Insert divider after current cycle if next cycle exists
-            let dividerInserted = false;
-            if (nextCycle.length > 0) {
-              displayRows.push({ divider: true });
-              dividerInserted = true;
-            }
-            // 3. Next cycle
-            for (let j = 0; j < nextCycle.length && occIdx < occurrences.length; j++, occIdx++) {
-              displayRows.push({
-                date: occurrences[occIdx],
-                user: nextCycle[j].user,
-                status: 'future',
-                isDeferred: nextCycle[j].isDeferred || false,
-                skipIndex: currentCycle.length + j,
-                cycle: 'next'
-              });
-            }
+            console.log(`[DEBUG] displayRows.length for rotation '${name}':`, displayRows.length);
+            console.log(`[DEBUG] displayRows contents for rotation '${name}':`, JSON.stringify(displayRows));
             // 4. Render displayRows
             for (let i = 0; i < displayRows.length; i++) {
               const row = displayRows[i];
+              console.log(`[DEBUG] Rendering displayRow for rotation '${name}':`, JSON.stringify(row));
               if (row.divider) {
                 blocks.push({ type: 'divider' });
+                continue;
+              }
+              if (row.empty) {
+                console.log(`[DEBUG] Rendering placeholder for rotation '${name}'.`);
+                blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_No scheduled picks at the moment._' } });
                 continue;
               }
               const formattedDate = formatDateTz(row.date, cfg.tz);
@@ -850,17 +971,8 @@ class DillBot {
                 ...(accessory ? { accessory } : {})
               });
             }
-            // Always add Edit/Delete buttons and divider
-            blocks.push({
-              type: 'actions',
-              elements: [
-                { type: 'button', text: { type: 'plain_text', text: 'Edit' }, action_id: 'edit_rotation', value: name },
-                { type: 'button', text: { type: 'plain_text', text: 'Delete' }, action_id: 'delete_rotation_start', value: name, style: 'danger' }
-              ]
-            });
-            blocks.push({ type: 'divider' });
-            continue; // Skip the rest of the old logic
-            // --- END CYCLE-AWARE, README-ALIGNED OVERVIEW LOGIC ---
+            console.log(`[DEBUG] Final blocks for rotation '${name}':`, JSON.stringify(blocks, null, 2));
+            // --- END ROBUST, STABLE OVERVIEW LOGIC ---
           } catch (error) {
             console.error(`Error calculating next dates for "${name}":`, error);
             blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Could not calculate schedule._' } });
@@ -870,6 +982,15 @@ class DillBot {
         } else {
           blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Rotation is missing a schedule (days, time, or timezone)._' } });
         }
+
+        blocks.push({
+          type: 'actions',
+          elements: [
+            { type: 'button', text: { type: 'plain_text', text: 'Edit' }, action_id: 'edit_rotation', value: name },
+            { type: 'button', text: { type: 'plain_text', text: 'Delete' }, action_id: 'delete_rotation_start', value: name, style: 'danger' }
+          ]
+        });
+        blocks.push({ type: 'divider' });
 
       }
     } else {
@@ -893,75 +1014,80 @@ class DillBot {
    * Handles rotation form submission (create/edit).
    */
   async handleRotationFormSubmission({ ack, body, view, client }) {
-    await ack();
-    
-    const channel = body.channel_id;
-    const name = view.state.values.dill_new_rotation_name.dill_new_rotation_name_input.value;
-    const preName = view.state.values.dill_new_rotation_name.dill_new_rotation_name_input.value;
-    const days = view.state.values.dill_new_rotation_days.dill_new_rotation_days_input.selected_option.value;
-    const time = view.state.values.dill_new_rotation_time.dill_new_rotation_time_input.value;
-    const tz = view.state.values.dill_new_rotation_tz.dill_new_rotation_tz_input.selected_option.value;
-    const members = view.state.values.dill_new_rotation_members.dill_new_rotation_members_input.selected_users;
-    const showFullCycle = view.state.values.dill_new_rotation_show_full_cycle.dill_new_rotation_show_full_cycle_input.value;
-    const timeout = view.state.values.dill_new_rotation_timeout.dill_new_rotation_timeout_input.value;
+    try {
+      await ack();
+      
+      const channel = body.channel_id;
+      const name = view.state.values.dill_new_rotation_name.dill_new_rotation_name_input.value;
+      const preName = view.state.values.dill_new_rotation_name.dill_new_rotation_name_input.value;
+      const days = view.state.values.dill_new_rotation_days.dill_new_rotation_days_input.selected_option.value;
+      const time = view.state.values.dill_new_rotation_time.dill_new_rotation_time_input.value;
+      const tz = view.state.values.dill_new_rotation_tz.dill_new_rotation_tz_input.selected_option.value;
+      const members = view.state.values.dill_new_rotation_members.dill_new_rotation_members_input.selected_users;
+      const showFullCycle = view.state.values.dill_new_rotation_show_full_cycle.dill_new_rotation_show_full_cycle_input.value;
+      const timeout = view.state.values.dill_new_rotation_timeout.dill_new_rotation_timeout_input.value;
 
-    if (!name) {
-      await client.views.update({
-        view_id: body.view.id,
-        hash: body.view.hash,
-        view: {
-          type: 'modal',
-          callback_id: 'dill_new',
-          title: { type: 'plain_text', text: 'New Rotation' },
-          close: { type: 'plain_text', text: 'Close' },
-          blocks: [
-            {
-              type: 'section',
-              text: { type: 'mrkdwn', text: 'Please enter a name for the rotation.' },
-              accessory: {
-                type: 'button',
-                text: { type: 'plain_text', text: 'Edit Rotation', emoji: true },
-                action_id: 'edit_rotation',
-                value: name // Pass the current name back to the modal
+      if (!name) {
+        await client.views.update({
+          view_id: body.view.id,
+          hash: body.view.hash,
+          view: {
+            type: 'modal',
+            callback_id: 'dill_new',
+            title: { type: 'plain_text', text: 'New Rotation' },
+            close: { type: 'plain_text', text: 'Close' },
+            blocks: [
+              {
+                type: 'section',
+                text: { type: 'mrkdwn', text: 'Please enter a name for the rotation.' },
+                accessory: {
+                  type: 'button',
+                  text: { type: 'plain_text', text: 'Edit Rotation', emoji: true },
+                  action_id: 'edit_rotation',
+                  value: name // Pass the current name back to the modal
+                }
               }
-            }
-          ]
-        }
-      });
-      return;
-    }
+            ]
+          }
+        });
+        return;
+      }
 
-    const cfg = this.configStore.getItem(channel, preName);
-    if (cfg) {
-      // Editing existing rotation
-      cfg.name = name;
-      cfg.days = days.split(',');
-      cfg.time = time;
-      cfg.tz = tz;
-      cfg.members = members;
-      cfg.show_full_cycle = showFullCycle === 'true';
-      cfg.timeout = parseInt(timeout);
-      this.configStore.setItem(channel, name, cfg);
-      this.configStore.save();
-      await this.openSelectModal(client, body.trigger_id, channel);
-    } else {
-      // Creating new rotation
-      const newRotation = {
-        name: name,
-        days: days.split(','),
-        time: time,
-        tz: tz,
-        members: members,
-        show_full_cycle: showFullCycle === 'true',
-        timeout: parseInt(timeout)
-      };
-      this.configStore.setItem(channel, name, newRotation);
-      this.configStore.save();
-      await this.openSelectModal(client, body.trigger_id, channel);
-    }
+      const cfg = this.configStore.getItem(channel, preName);
+      if (cfg) {
+        // Editing existing rotation
+        cfg.name = name;
+        cfg.days = days.split(',');
+        cfg.time = time;
+        cfg.tz = tz;
+        cfg.members = members;
+        cfg.show_full_cycle = showFullCycle === 'true';
+        cfg.timeout = parseInt(timeout);
+        this.configStore.setItem(channel, name, cfg);
+        this.configStore.save();
+        await this.openSelectModal(client, body.trigger_id, channel);
+      } else {
+        // Creating new rotation
+        const newRotation = {
+          name: name,
+          days: days.split(','),
+          time: time,
+          tz: tz,
+          members: members,
+          show_full_cycle: showFullCycle === 'true',
+          timeout: parseInt(timeout)
+        };
+        this.configStore.setItem(channel, name, newRotation);
+        this.configStore.save();
+        await this.openSelectModal(client, body.trigger_id, channel);
+      }
 
-    // After successful save, create backup
-    await this.createBackup();
+      // After successful save, create backup
+      await this.createBackup();
+    } catch (error) {
+      console.error('[ERROR] handleRotationFormSubmission failed:', error);
+      throw error;
+    }
   }
 
   /**
@@ -1011,6 +1137,10 @@ class DillBot {
    */
   async startPick(channel, name, pickDateOverride = null) {
     const cfg = this.configStore.getItem(channel, name);
+    if (!cfg) {
+      console.error(`[ERROR] startPick called with undefined config for channel=${channel}, name=${name}`);
+      return;
+    }
     const { getIsoDateTz, formatDateTz } = require('./utils/dateHelpers');
     const { DateTime } = require('luxon');
     // Use rotation timezone for analytics event lookup
@@ -1019,7 +1149,7 @@ class DillBot {
     const events = this.analyticsService.analyticsStore.getItem('events', todayISO) || [];
     let acceptedToday = false;
     for (const e of events) {
-      if (e.type === 'pick_accepted' && e.data.channelId === channel && e.data.name === name) {
+      if (e.type === 'pick_accepted' && e.data.channelId === channel && normalizeRotationName(e.data.name) === normalizeRotationName(name)) {
         acceptedToday = true;
         break;
       }
@@ -1028,16 +1158,15 @@ class DillBot {
       console.log(`[INFO] Skipping pick for ${name} in ${channel} - pick already accepted today`);
       return;
     }
-    const turn = getNextUser(this.queueStore, channel, name, cfg);
+    const { getNextUser, peekNextUser } = require('./utils/rotationHelpers');
+    // Always use the current time in rotation tz for pickDate
+    const pickDate = DateTime.now().setZone(cfg.tz).toJSDate();
+    // Use peekNextUser so the user is not removed from the cycle until accepted/skipped
+    const turn = peekNextUser(this.queueStore, channel, name, cfg);
     if (!turn) return; // No users in the rotation.
-    // Use the provided pickDateOverride or default to now (in rotation tz)
-    const pickDate = pickDateOverride || DateTime.now().setZone(cfg.tz).toJSDate();
-    // Determine if the pick is expired (pickDate < now in rotation tz)
-    const now = DateTime.now().setZone(cfg.tz);
-    const pickDateTz = DateTime.fromJSDate(pickDate).setZone(cfg.tz);
-    const expired = pickDateTz < now;
     const { buildPickBlocks } = require('./utils/slackHelpers');
-    const blocks = buildPickBlocks(name, turn.user, cfg.tz, pickDate, expired);
+    // Remove 'expired' argument from buildPickBlocks
+    const blocks = buildPickBlocks(name, turn.user, cfg.tz, pickDate);
     try {
       await this.app.client.conversations.join({ channel });
     } catch (e) {
@@ -1172,7 +1301,7 @@ class DillBot {
           // Keep events that are not related to this rotation
           return !(event.data && 
                    event.data.channelId === channel && 
-                   event.data.name === name);
+                   normalizeRotationName(event.data.name) === normalizeRotationName(name));
         });
         
         // If we removed any events, update the store
@@ -1281,7 +1410,7 @@ class DillBot {
         const updatedEvents = dailyEvents.map(event => {
           if (event.data && 
               event.data.channelId === channel && 
-              event.data.name === oldName) {
+              normalizeRotationName(event.data.name) === normalizeRotationName(oldName)) {
             // Create a new event object with the updated name
             return {
               ...event,
@@ -1529,22 +1658,51 @@ class DillBot {
   setupGracefulShutdown() {
     const shutdown = async (signal) => {
       console.log(`\n🛑 Received ${signal}, shutting down gracefully...`);
-      this.timeoutService.stopTimeoutReaper();
-      this.schedulerService.stopAllJobs();
-      
-      // Close HTTP server if it exists
-      if (this.httpServer) {
-        this.httpServer.close(() => {
-          console.log('🌐 HTTP server closed');
-        });
+      try {
+        this.timeoutService.stopTimeoutReaper();
+        console.log('✅ Timeout reaper stopped');
+        this.schedulerService.stopAllJobs();
+        console.log('✅ Scheduler jobs stopped');
+        // Close HTTP server if it exists
+        if (this.httpServer) {
+          console.log('ℹ️ Closing HTTP server...');
+          await new Promise((resolve) => {
+            this.httpServer.close(() => {
+              console.log('🌐 HTTP server closed');
+              resolve();
+            });
+          });
+        }
+        console.log('ℹ️ Stopping app...');
+        if (this.app && this.app.stop) {
+          await this.app.stop();
+          console.log('✅ App stopped');
+        } else {
+          console.log('⚠️ No app.stop() method found');
+        }
+      } catch (err) {
+        console.error('❌ Error during shutdown:', err);
+      } finally {
+        console.log('🚪 Exiting process');
+        process.exit(0);
       }
-      
-      await this.app.stop();
-      process.exit(0);
     };
 
-    process.on('SIGINT', () => shutdown('SIGINT'));
-    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    // Force exit if shutdown takes too long (10 seconds)
+    let shutdownInitiated = false;
+    const shutdownWithTimeout = (signal) => {
+      if (shutdownInitiated) return;
+      shutdownInitiated = true;
+      // Set a 10s timeout to force exit
+      setTimeout(() => {
+        console.error('⏰ Shutdown taking too long, forcing exit');
+        process.exit(1);
+      }, 10000);
+      shutdown(signal);
+    };
+
+    process.on('SIGINT', () => shutdownWithTimeout('SIGINT'));
+    process.on('SIGTERM', () => shutdownWithTimeout('SIGTERM'));
 
     // Add global error handlers to prevent crashes
     process.on('uncaughtException', (error) => {
@@ -1567,9 +1725,11 @@ class DillBot {
 
     process.on('unhandledRejection', (reason, promise) => {
       console.error('[FATAL] Unhandled Rejection at:', promise, 'reason:', reason);
-      
-      // Don't exit for unhandled rejections, just log them
-      console.error('[FATAL] This is likely a WebSocket connection issue that will be handled by retry logic');
+      // Exit after a delay, similar to uncaughtException
+      setTimeout(() => {
+        console.error('[FATAL] Exiting due to unhandled promise rejection');
+        process.exit(1);
+      }, 5000);
     });
   }
 
@@ -1625,6 +1785,16 @@ class DillBot {
       }
     }
   }
+}
+
+// Helper to normalize rotation names for comparison (case-insensitive, emoji-insensitive)
+function normalizeRotationName(name) {
+  // Remove all emoji (unicode emoji regex), trim, and lowercase
+  // Emoji regex from: https://stackoverflow.com/a/41164587/508355
+  return (name || '')
+    .replace(/[\p{Emoji_Presentation}\p{Emoji}\u200d]+/gu, '')
+    .toLowerCase()
+    .trim();
 }
 
 module.exports = DillBot; 
