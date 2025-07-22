@@ -365,8 +365,8 @@ class PersistentStorageService {
         return null;
       }
       // Diagnostics before parsing
-      console.log(`[DEBUG] Decompressed backup data length: ${decompressedJson.length}`);
-      console.log(`[DEBUG] Decompressed backup data (first 200 chars): ${decompressedJson.slice(0, 200)}`);
+      console.log(`[INFO] Decompressed backup data length: ${decompressedJson.length}`);
+      console.log(`[INFO] Decompressed backup data (first 200 chars): ${decompressedJson.slice(0, 200)}`);
       if (!decompressedJson.trim() || decompressedJson[0] !== '{' || decompressedJson[decompressedJson.length - 1] !== '}') {
         console.warn('[WARN] Decompressed backup data appears incomplete or corrupted. It does not start/end with curly braces.');
       }

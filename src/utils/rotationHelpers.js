@@ -118,7 +118,7 @@ function getNextUser(queueStore, channel, name, config, randomFn) {
   schedule = promoteCycleIfEmpty(schedule, members, randomFn);
 
   const turn = schedule[0].shift() || null;
-  console.debug(`[DEBUG] Next user for '${name}':`, turn && turn.user);
+  console.log(`[INFO] Next user for '${name}':`, turn && turn.user);
 
   persistSchedule(queueStore, channel, name, schedule);
   return turn;

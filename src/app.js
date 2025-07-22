@@ -887,13 +887,13 @@ class DillBot {
             const occurrences = getNextOccurrences(cfg, displayCount, anchorDate.toJSDate());
 
             // Debug logging for rotation config and queue state
-            console.log(`[DEBUG] Overview for rotation '${name}':`);
-            console.log(`[DEBUG]   cfg:`, JSON.stringify(cfg));
-            console.log(`[DEBUG]   members:`, JSON.stringify(members));
-            console.log(`[DEBUG]   currentCycle:`, JSON.stringify(currentCycle));
-            console.log(`[DEBUG]   currentCycle.length:`, currentCycle.length);
-            console.log(`[DEBUG]   occurrences:`, JSON.stringify(occurrences));
-            console.log(`[DEBUG]   occurrences.length:`, occurrences.length);
+            console.log(`[INFO] Overview for rotation '${name}':`);
+            console.log(`[INFO]   cfg:`, JSON.stringify(cfg));
+            console.log(`[INFO]   members:`, JSON.stringify(members));
+            console.log(`[INFO]   currentCycle:`, JSON.stringify(currentCycle));
+            console.log(`[INFO]   currentCycle.length:`, currentCycle.length);
+            console.log(`[INFO]   occurrences:`, JSON.stringify(occurrences));
+            console.log(`[INFO]   occurrences.length:`, occurrences.length);
 
             // Build display rows: assign each member their date
             let displayRows = [];
@@ -927,18 +927,18 @@ class DillBot {
                 }
               }
             }
-            console.log(`[DEBUG] displayRows.length for rotation '${name}':`, displayRows.length);
-            console.log(`[DEBUG] displayRows contents for rotation '${name}':`, JSON.stringify(displayRows));
+            console.log(`[INFO] displayRows.length for rotation '${name}':`, displayRows.length);
+            console.log(`[INFO] displayRows contents for rotation '${name}':`, JSON.stringify(displayRows));
             // 4. Render displayRows
             for (let i = 0; i < displayRows.length; i++) {
               const row = displayRows[i];
-              console.log(`[DEBUG] Rendering displayRow for rotation '${name}':`, JSON.stringify(row));
+              console.log(`[INFO] Rendering displayRow for rotation '${name}':`, JSON.stringify(row));
               if (row.divider) {
                 blocks.push({ type: 'divider' });
                 continue;
               }
               if (row.empty) {
-                console.log(`[DEBUG] Rendering placeholder for rotation '${name}'.`);
+                console.log(`[INFO] Rendering placeholder for rotation '${name}'.`);
                 blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_No scheduled picks at the moment._' } });
                 continue;
               }
@@ -971,7 +971,7 @@ class DillBot {
                 ...(accessory ? { accessory } : {})
               });
             }
-            console.log(`[DEBUG] Final blocks for rotation '${name}':`, JSON.stringify(blocks, null, 2));
+            console.log(`[INFO] Final blocks for rotation '${name}':`, JSON.stringify(blocks, null, 2));
             // --- END ROBUST, STABLE OVERVIEW LOGIC ---
           } catch (error) {
             console.error(`Error calculating next dates for "${name}":`, error);

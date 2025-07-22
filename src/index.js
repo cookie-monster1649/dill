@@ -22,4 +22,4 @@ async function main() {
 }
 
 // Start the application
-main(); console.log("[DEBUG] DillBot is running and logging to console");
+main(); console.log("[INFO] DillBot is running and logging to console");
