@@ -160,6 +160,97 @@ class ActionHandlers {
   }
 
   /**
+   * Handles the 'Rotation Settings' button action.
+   */
+  async handleRotationSettingsAction({ ack, body, client }) {
+    await ack();
+    try {
+      const channel = body.view.private_metadata;
+      const rotationName = body.actions[0].value;
+      
+      // Get rotation config and current schedule
+      const cfg = this.bot.configStore.getItem(channel, rotationName);
+      if (!cfg) {
+        console.error(`[ERROR] Rotation '${rotationName}' not found in channel ${channel}`);
+        return;
+      }
+
+      const { getRotationSchedule } = require('../utils/rotationHelpers');
+      const schedule = getRotationSchedule(this.bot.queueStore, channel, rotationName, cfg.members);
+      
+      // Build the settings modal view
+      const view = this.buildRotationSettingsView(channel, rotationName, cfg, schedule);
+      
+      await client.views.push({
+        trigger_id: body.trigger_id,
+        view
+      });
+    } catch (error) {
+      if (error.code === 'slack_webapi_platform_error' && error.data?.error === 'expired_trigger_id') {
+        console.warn('[WARN] Trigger ID expired while opening settings view.');
+      } else {
+        console.error('[ERROR] Failed to open settings view:', error);
+        // Attempt to notify the user
+        if (body.user && body.channel) {
+          try {
+            await client.chat.postEphemeral({
+              channel: body.channel.id || body.channel,
+              user: body.user.id || body.user,
+              text: ':x: Sorry, something went wrong opening the settings. Please try again.'
+            });
+          } catch (notifyError) {
+            console.error('[ERROR] Failed to notify user of settings error:', notifyError);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Builds the rotation settings modal view.
+   */
+  buildRotationSettingsView(channel, rotationName, config, schedule) {
+    const blocks = [
+      {
+        type: 'section',
+        text: { 
+          type: 'mrkdwn', 
+          text: `*${rotationName}* - Last Accepted Date Settings\n\nSet the last accepted date for each member. This affects the rotation order.` 
+        }
+      },
+      { type: 'divider' }
+    ];
+
+    // Add a field for each member
+    config.members.forEach((memberId, index) => {
+      const memberSchedule = schedule.find(s => s.user === memberId);
+      const currentDate = memberSchedule?.lastAcceptedDate || '';
+      
+      blocks.push({
+        type: 'input',
+        block_id: `member_${index}`,
+        label: { type: 'plain_text', text: `<@${memberId}>` },
+        element: {
+          type: 'datepicker',
+          action_id: `date_${memberId}`,
+          placeholder: { type: 'plain_text', text: 'Select date (leave empty for never accepted)' },
+          ...(currentDate && { initial_date: currentDate })
+        }
+      });
+    });
+
+    return {
+      type: 'modal',
+      callback_id: 'rotation_settings',
+      private_metadata: JSON.stringify({ channel, rotationName }),
+      title: { type: 'plain_text', text: 'Rotation Settings' },
+      submit: { type: 'plain_text', text: 'Save' },
+      close: { type: 'plain_text', text: 'Cancel' },
+      blocks
+    };
+  }
+
+  /**
    * Handles the 'Accept' button action.
    */
   async handleAcceptAction({ ack, body, client }) {
@@ -528,6 +619,110 @@ class ActionHandlers {
       } else {
         console.error("[ERROR] Couldn't update view:", viewError.data?.error || viewError.message);
       }
+    }
+  }
+
+  /**
+   * Handles rotation settings form submission.
+   */
+  async handleRotationSettingsSubmission({ ack, body, view, client }) {
+    try {
+      await ack();
+      
+      let parsedMetadata;
+      try {
+        parsedMetadata = JSON.parse(view.private_metadata);
+      } catch (parseError) {
+        console.error('[ERROR] Failed to parse settings metadata:', parseError);
+        return;
+      }
+      
+      const { channel, rotationName } = parsedMetadata;
+      const cfg = this.bot.configStore.getItem(channel, rotationName);
+      if (!cfg) {
+        console.error(`[ERROR] Rotation '${rotationName}' not found in channel ${channel}`);
+        return;
+      }
+
+      // Get current schedule
+      const { getRotationSchedule } = require('../utils/rotationHelpers');
+      let schedule = getRotationSchedule(this.bot.queueStore, channel, rotationName, cfg.members);
+      
+      // Update last accepted dates from form values
+      const values = view.state.values;
+      let hasChanges = false;
+      
+      cfg.members.forEach((memberId, index) => {
+        const blockId = `member_${index}`;
+        const actionId = `date_${memberId}`;
+        
+        if (values[blockId] && values[blockId][actionId]) {
+          const newDate = values[blockId][actionId].selected_date;
+          const memberSchedule = schedule.find(s => s.user === memberId);
+          
+          if (memberSchedule) {
+            const oldDate = memberSchedule.lastAcceptedDate;
+            // Date picker returns null for empty dates, which is what we want
+            const normalizedDate = newDate || null;
+            
+            if (normalizedDate !== oldDate) {
+              memberSchedule.lastAcceptedDate = normalizedDate;
+              hasChanges = true;
+              console.log(`[INFO] Updated last accepted date for ${memberId} in ${rotationName}: ${oldDate} -> ${normalizedDate || 'null'}`);
+            }
+          }
+        }
+      });
+      
+      if (hasChanges) {
+        // Reorder the schedule based on new last accepted dates
+        schedule.sort((a, b) => {
+          // If neither has been accepted, maintain current order
+          if (!a.lastAcceptedDate && !b.lastAcceptedDate) {
+            return 0;
+          }
+          // If only one has been accepted, the one without date comes first
+          if (!a.lastAcceptedDate) return -1;
+          if (!b.lastAcceptedDate) return 1;
+          // Both have been accepted, sort by date (oldest first)
+          return a.lastAcceptedDate.localeCompare(b.lastAcceptedDate);
+        });
+        
+        // Save the updated schedule
+        this.bot.queueStore.setItem(channel, rotationName, schedule);
+        this.bot.queueStore.save();
+        
+        // Create backup after changes
+        await this.bot.createBackup();
+        
+        console.log(`[INFO] Updated rotation settings for '${rotationName}' in channel ${channel}`);
+      }
+
+      // Update the original overview modal
+      try {
+        const newBlocks = await this.bot.buildRotationsViewBlocks(channel);
+        await client.views.update({
+          view_id: body.view.root_view_id,
+          view: {
+            type: 'modal',
+            callback_id: 'dill_select',
+            private_metadata: channel,
+            title: { type: 'plain_text', text: 'Dill Rotations' },
+            close: { type: 'plain_text', text: 'Close' },
+            blocks: newBlocks
+          }
+        });
+      } catch (viewError) {
+        if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'not_found') {
+          console.warn('[WARN] Could not update modal view after settings change - it may have been closed.');
+        } else if (viewError.code === 'slack_webapi_platform_error' && viewError.data?.error === 'hash_conflict') {
+          console.warn('[WARN] Hash conflict when updating modal view after settings change - view may have been modified by user.');
+        } else {
+          console.error("[ERROR] Couldn't update view:", viewError.data?.error || viewError.message);
+        }
+      }
+    } catch (error) {
+      console.error('[ERROR] Failed to handle rotation settings submission:', error);
     }
   }
 

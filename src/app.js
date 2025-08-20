@@ -178,12 +178,14 @@ class DillBot {
     // View submission handlers
     this.app.view('dill_select', this.actionHandlers.handleViewSubmission.bind(this.actionHandlers));
     this.app.view('dill_new', this.actionHandlers.handleRotationFormSubmission.bind(this.actionHandlers));
+    this.app.view('rotation_settings', this.actionHandlers.handleRotationSettingsSubmission.bind(this.actionHandlers));
     this.app.view('delete_rotation_confirm', this.actionHandlers.handleDeleteConfirmation.bind(this.actionHandlers));
     this.app.view('delete_backup_confirm', this.handleDeleteBackupConfirm.bind(this));
     
     // Action handlers
     this.app.action('create_new', this.actionHandlers.handleCreateNewAction.bind(this.actionHandlers));
     this.app.action('edit_rotation', this.actionHandlers.handleEditRotationAction.bind(this.actionHandlers));
+    this.app.action('rotation_settings', this.actionHandlers.handleRotationSettingsAction.bind(this.actionHandlers));
     this.app.action('delete_rotation_start', this.actionHandlers.handleDeleteStartAction.bind(this.actionHandlers));
     this.app.action('accept', this.actionHandlers.handleAcceptAction.bind(this.actionHandlers));
     this.app.action('skip', this.actionHandlers.handleSkipAction.bind(this.actionHandlers));
@@ -753,7 +755,16 @@ class DillBot {
         const cfg = channelConfig[name];
         const members = cfg.members || [];
 
-        blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `*${name}*` } });
+        blocks.push({ 
+          type: 'section', 
+          text: { type: 'mrkdwn', text: `*${name}*` },
+          accessory: {
+            type: 'button',
+            text: { type: 'plain_text', text: '⚙', emoji: true },
+            action_id: 'rotation_settings',
+            value: name
+          }
+        });
 
         if (members.length > 0) {
           try {
