@@ -55,18 +55,21 @@ class SchedulerService {
    * @param {string} name - The rotation name
    * @param {object} config - The rotation configuration
    * @param {Function} onPickCallback - Function to call when pick should be triggered
+   * @param {Function} onDailyResetCallback - Function to call for daily reset in this rotation's timezone
    */
-  scheduleJob(channel, name, config, onPickCallback) {
+  scheduleJob(channel, name, config, onPickCallback, onDailyResetCallback) {
     const jobKey = `${channel}:${name}`;
     
     // Stop existing job if it exists
     if (this.scheduledJobs.has(jobKey)) {
-      const { pickJob } = this.scheduledJobs.get(jobKey);
+      const { pickJob, dailyResetJob } = this.scheduledJobs.get(jobKey);
       if (pickJob) pickJob.stop();
+      if (dailyResetJob) dailyResetJob.stop();
       this.scheduledJobs.delete(jobKey);
     }
     
     let pickJob = null;
+    let dailyResetJob = null;
     
     // Only schedule if we have the required configuration
     if (config.days?.length > 0 && config.time && config.tz) {
@@ -90,11 +93,25 @@ class SchedulerService {
       };
       
       pickJob = this.createCronJob(pickCronExpr, config.tz, onPickTick, `PICK job for ${name}`);
+      
+      // Schedule daily reset job for this rotation in its timezone
+      if (onDailyResetCallback) {
+        const onDailyResetTick = () => {
+          onDailyResetCallback(channel, name, config);
+        };
+        
+        dailyResetJob = this.createCronJob(
+          '1 0 * * *', // 00:01 in the rotation's timezone
+          config.tz,
+          onDailyResetTick,
+          `Daily reset for ${name}`
+        );
+      }
     }
     
-    // Store the job if it was created successfully
-    if (pickJob) {
-      this.scheduledJobs.set(jobKey, { pickJob });
+    // Store the jobs if they were created successfully
+    if (pickJob || dailyResetJob) {
+      this.scheduledJobs.set(jobKey, { pickJob, dailyResetJob });
     }
   }
 
@@ -107,8 +124,9 @@ class SchedulerService {
   stopJob(channel, name) {
     const jobKey = `${channel}:${name}`;
     if (this.scheduledJobs.has(jobKey)) {
-      const { pickJob } = this.scheduledJobs.get(jobKey);
+      const { pickJob, dailyResetJob } = this.scheduledJobs.get(jobKey);
       if (pickJob) pickJob.stop();
+      if (dailyResetJob) dailyResetJob.stop();
       this.scheduledJobs.delete(jobKey);
       console.log(`[INFO] Stopped job for ${name} in ${channel}`);
     }
@@ -118,8 +136,9 @@ class SchedulerService {
    * Stops all scheduled jobs.
    */
   stopAllJobs() {
-    this.scheduledJobs.forEach(({ pickJob }, jobKey) => {
+    this.scheduledJobs.forEach(({ pickJob, dailyResetJob }, jobKey) => {
       if (pickJob) pickJob.stop();
+      if (dailyResetJob) dailyResetJob.stop();
     });
     this.scheduledJobs.clear();
     console.log('[INFO] Stopped all scheduled jobs');
@@ -141,13 +160,15 @@ class SchedulerService {
    */
   getActiveJobs() {
     const jobs = [];
-    this.scheduledJobs.forEach(({ pickJob }, jobKey) => {
+    this.scheduledJobs.forEach(({ pickJob, dailyResetJob }, jobKey) => {
       const [channel, name] = jobKey.split(':');
       jobs.push({
         channel,
         name,
         isRunning: pickJob ? pickJob.running : false,
-        nextDate: pickJob ? pickJob.nextDate() : null
+        nextDate: pickJob ? pickJob.nextDate() : null,
+        hasDailyReset: !!dailyResetJob,
+        dailyResetRunning: dailyResetJob ? dailyResetJob.running : false
       });
     });
     return jobs;
@@ -162,6 +183,29 @@ class SchedulerService {
    */
   isJobScheduled(channel, name) {
     return this.scheduledJobs.has(`${channel}:${name}`);
+  }
+
+  /**
+   * Schedules a daily reset job to reset skip status for all rotations.
+   * @deprecated This method is deprecated. Daily resets are now handled per-rotation
+   * in each rotation's timezone via the scheduleJob method.
+   * 
+   * @param {Function} resetCallback - Function to call for daily reset
+   */
+  scheduleDailyReset(resetCallback) {
+    console.warn('[WARN] scheduleDailyReset is deprecated. Daily resets are now handled per-rotation.');
+    // Schedule daily reset at 00:01 UTC to reset skip status (legacy behavior)
+    const dailyResetJob = this.createCronJob(
+      '1 0 * * *',
+      'UTC',
+      resetCallback,
+      'Daily reset of skip status (deprecated)'
+    );
+    
+    if (dailyResetJob) {
+      this.scheduledJobs.set('daily_reset', { dailyResetJob });
+      console.log('[INFO] Scheduled legacy daily reset job');
+    }
   }
 }
 

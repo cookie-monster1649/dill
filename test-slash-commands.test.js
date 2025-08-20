@@ -31,10 +31,6 @@ describe('Slash Command Handler', () => {
     if (bot.stateStore.clear)  bot.stateStore.clear();  else bot.stateStore.data = {};
 
     // Prevent background intervals or scheduled jobs
-    if (bot.timeoutService && bot.timeoutService.timeoutInterval) {
-      clearInterval(bot.timeoutService.timeoutInterval);
-      bot.timeoutService.timeoutInterval = null;
-    }
     if (bot.schedulerService && typeof bot.schedulerService.stopAllJobs === 'function') {
       bot.schedulerService.stopAllJobs();
     }
@@ -46,9 +42,6 @@ describe('Slash Command Handler', () => {
   });
 
   afterEach(() => {
-    if (bot.timeoutService && typeof bot.timeoutService.stopTimeoutReaper === 'function') {
-      bot.timeoutService.stopTimeoutReaper();
-    }
     if (bot.schedulerService && typeof bot.schedulerService.stopAllJobs === 'function') {
       bot.schedulerService.stopAllJobs();
     }
@@ -66,33 +59,7 @@ describe('Slash Command Handler', () => {
     };
   }
 
-  test('/dill me returns correct upcoming duties', async () => {
-    // Setup rotation config and queue
-    bot.configStore.setItem(channel, 'Test Rotation', {
-      members: [user],
-      days: ['mon', 'wed', 'fri'],
-      time: '09:00',
-      tz: 'Etc/GMT+0',
-      frequency: 'weekly',
-      startDate: '2025-07-21T00:00:00.000Z'
-    });
-    bot.queueStore.setItem(channel, 'Test Rotation', [
-      [{ user, isDeferred: false }],
-      [{ user, isDeferred: false }],
-      [{ user, isDeferred: false }]
-    ]);
 
-    const ctx = createMockContext('me');
-    await bot.handleSlashCommand(ctx);
-
-    expect(ackSpy).toHaveBeenCalledTimes(1);
-    expect(postEphemeralSpy).toHaveBeenCalledTimes(1);
-    const { text: message } = postEphemeralSpy.mock.calls[0][0];
-
-    expect(message).toMatch(/upcoming rotation duties/i);
-    // Next pick is Wed Jul 23 2025
-    expect(message).toMatch(/Wed Jul 23 2025/);
-  });
 
   test('opens view when no subcommand', async () => {
     const ctx = createMockContext('');
@@ -103,8 +70,8 @@ describe('Slash Command Handler', () => {
   });
 
   test('notifies on error', async () => {
-    bot.handleMeCommand = jest.fn().mockRejectedValue(new Error('Test error'));
-    const ctx = createMockContext('me');
+    bot.handlePickCommand = jest.fn().mockRejectedValue(new Error('Test error'));
+    const ctx = createMockContext('pick test');
     await bot.handleSlashCommand(ctx);
 
     expect(ackSpy).toHaveBeenCalledTimes(1);

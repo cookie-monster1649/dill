@@ -477,7 +477,6 @@ class PersistentStorageService {
 
       if (dump.data.analytics && this.stores.analyticsService) {
         this.stores.analyticsService.analyticsStore.data = dump.data.analytics;
-        this.stores.analyticsService.analyticsStore.save();
         console.log('[INFO] Restored analytics store');
       }
 

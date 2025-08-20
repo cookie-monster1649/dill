@@ -18,7 +18,6 @@ const http = require('http');
 const NestedStore = require('./stores/NestedStore');
 const AnalyticsService = require('./services/analyticsService');
 const SchedulerService = require('./services/schedulerService');
-const TimeoutService = require('./services/timeoutService');
 const PersistentStorageService = require('./services/persistentStorageService');
 const { 
   slackApiCall, 
@@ -39,7 +38,7 @@ const {
   handleFutureSkip, 
   peekNextUser 
 } = require('./utils/rotationHelpers');
-const { getUserNextPickDate } = require('./utils/meCommandHelpers');
+
 
 // Import configuration
 const config = require('../config');
@@ -51,7 +50,7 @@ const config = require('../config');
  * - Slack event handling
  * - Rotation management
  * - Scheduling
- * - Timeout management
+
  * - Analytics tracking
  * - Persistent storage via Slack channels
  */
@@ -71,10 +70,6 @@ class DillBot {
     // Initialize services
     this.analyticsService = new AnalyticsService(config.ANALYTICS_RETENTION_DAYS);
     this.schedulerService = new SchedulerService();
-    this.timeoutService = new TimeoutService(
-      this.stateStore, 
-      this.handlePickTimeout.bind(this)
-    );
     
     // Initialize rate limiter
     this.rateLimiter = new RateLimiter(
@@ -90,6 +85,9 @@ class DillBot {
     
     // Initialize persistent storage service (will be set up after Slack client is ready)
     this.persistentStorageService = null;
+    
+    // Note: Daily resets are now handled per-rotation in each rotation's timezone
+    // via the scheduleJob method, so no global daily reset is needed
   }
 
   /**
@@ -216,9 +214,7 @@ class DillBot {
           case 'pick':
             await this.handlePickCommand(client, body, channel, args);
             break;
-          case 'me':
-            await this.handleMeCommand(client, body, channel);
-            break;
+
           case 'restore-backup':
             await this.handleRestoreBackupCommand(client, body, channel);
             break;
@@ -300,12 +296,8 @@ class DillBot {
       }
       
       // Reset the rotation schedule
-      const { generateShuffledCycle } = require('./utils/rotationHelpers');
-      const newSchedule = [
-        generateShuffledCycle(members),
-        generateShuffledCycle(members),
-        generateShuffledCycle(members)
-      ];
+      const { generateShuffledRotation } = require('./utils/rotationHelpers');
+      const newSchedule = generateShuffledRotation(members);
       
       this.queueStore.setItem(channel, rotationName, newSchedule);
       this.queueStore.save();
@@ -313,7 +305,7 @@ class DillBot {
       // Create backup after reset
       await this.createBackup();
       
-      const newOrder = newSchedule[0].map((turn, i) => `${i+1}. <@${turn.user}>`).join('\n');
+      const newOrder = newSchedule.map((turn, i) => `${i+1}. <@${turn.user}>`).join('\n');
       return client.chat.postEphemeral({
         channel, 
         user: body.user_id, 
@@ -338,7 +330,6 @@ class DillBot {
         '• `/dill help`: Displays this help message. Nuh doi.\n' +
         '• `/dill pick [rotation-name]`: Manually triggers a pick from the specified rotation.\n' +
         '• `/dill reset [rotation-name]`: Instantly resets and randomizes the order of a rotation\'s queue.\n' +
-        '• `/dill me`: Shows your next scheduled pick in rotations you belong to.\n' +
         '• `/dill status`: Shows bot status and statistics.\n' +
         '• `/dill restore-backup`: Restores all Dill data from the most recent backup in the configured Slack backup channel (if enabled).\n' +
         '• `/dill delete-backup`: Deletes all Dill backup messages from the configured Slack backup channel (if enabled). Use with caution.\n' +
@@ -466,66 +457,7 @@ class DillBot {
     }
   }
 
-  /**
-   * Handles the me command to show user's upcoming picks.
-   */
-  async handleMeCommand(client, body, channel) {
-    const userId = body.user_id;
-    console.log('[LOG] Entered handleMeCommand', { userId, channel });
-    console.log('[LOG] About to fetch allRotations');
-    let allRotations;
-    try {
-      allRotations = this.configStore.get(channel);
-      console.log('[LOG] allRotations:', allRotations);
-    } catch (err) {
-      console.error('[ERROR] Exception when fetching allRotations:', err);
-      throw err;
-    }
-    try {
-      let userScheduleText = [];
-      const MAX_LOOKAHEAD = 30;
-      for (const name of Object.keys(allRotations)) {
-        try {
-          const cfg = allRotations[name];
-          console.log('[LOG] Checking rotation:', { name, cfg });
-          if (cfg.members?.includes(userId)) {
-            console.log('[LOG] User is a member of rotation:', name);
-            const schedule = this.getRotationSchedule(channel, name, cfg.members);
-            const nextPickDate = getUserNextPickDate(schedule, cfg, userId, MAX_LOOKAHEAD);
-            if (nextPickDate) {
-              const nextDateStr = formatDate(nextPickDate);
-              console.log('[LOG] nextPickDate:', nextDateStr, 'for user:', userId);
-              userScheduleText.push(`• *${name}*: Your next turn is on *${nextDateStr}*`);
-            } else {
-              userScheduleText.push(`• *${name}*: You are not scheduled in the next ${MAX_LOOKAHEAD} picks.`);
-              console.warn(`[WARN] User ${userId} not found in next ${MAX_LOOKAHEAD} picks for rotation ${name}`);
-            }
-          }
-        } catch (err) {
-          console.error('[ERROR] Exception in rotation loop for', name, err);
-          throw err;
-        }
-      }
-      const responseText = userScheduleText.length > 0
-        ? `Here are your upcoming rotation duties in this channel:\n${userScheduleText.join('\n')}`
-        : "You are not currently a member of any active rotations in this channel.";
-      console.log('[LOG] About to send postEphemeral in handleMeCommand', { userId, channel, responseText });
-      await client.chat.postEphemeral({ channel, user: userId, text: responseText });
-      console.log('[LOG] postEphemeral sent successfully in handleMeCommand', { userId, channel });
-      console.log('[LOG] handleMeCommand completed without error', { userId, channel });
-    } catch (error) {
-      console.error(`[ERROR] handleMeCommand failed for user ${userId} in channel ${channel}:`, error);
-      try {
-        await client.chat.postEphemeral({
-          channel,
-          user: userId,
-          text: ':x: Sorry, something went wrong while fetching your rotation schedule. Please check your rotation configuration or contact support.'
-        });
-      } catch (notifyError) {
-        console.error('[ERROR] Failed to notify user of handleMeCommand error:', notifyError);
-      }
-    }
-  }
+
 
   /**
    * Handles the restore-backup command.
@@ -815,116 +747,57 @@ class DillBot {
 
     if (validRotations.length > 0) {
       blocks.push({ type: 'header', text: { type: 'plain_text', text: 'Existing rotations' } });
-      blocks.push({ type: 'context', elements: [{type: 'mrkdwn', text: '_The order/date may change with Skips._'}]});
+      blocks.push({ type: 'context', elements: [{type: 'mrkdwn', text: '_Queue order may change with skips and daily resets._'}]});
 
       for (const name of validRotations) {
         const cfg = channelConfig[name];
         const members = cfg.members || [];
-        const schedule = this.getRotationSchedule(channel, name, members);
-        // Calculate the number of picks to show: all users in current + next cycle if show_full_cycle
-        let displayCount;
-        if (cfg.show_full_cycle) {
-          const currentCycleLength = schedule[0]?.length || 0;
-          const nextCycleLength = schedule[1]?.length || 0;
-          displayCount = currentCycleLength + nextCycleLength;
-        } else {
-          displayCount = config.MAX_DISPLAY_ITEMS;
-        }
 
         blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `*${name}*` } });
 
-        if (cfg.days?.length > 0 && cfg.time && cfg.tz && members.length > 0) {
+        if (members.length > 0) {
           try {
-            // --- BEGIN ROBUST, STABLE OVERVIEW LOGIC ---
-            const { DateTime } = require('luxon');
-            const { getNextOccurrences, formatDateTz, getIsoDateTz } = require('./utils/dateHelpers');
+            // --- BEGIN SIMPLIFIED OVERVIEW LOGIC ---
 
-            // Use rotation timezone for all date logic
-            const nowTz = DateTime.now().setZone(cfg.tz);
-            const todayStr = formatDateTz(nowTz, cfg.tz);
-            const todayISO = getIsoDateTz(nowTz, cfg.tz);
-            const analytics = this.analyticsService;
-            const events = analytics.analyticsStore.getItem('events', todayISO) || [];
-            let acceptedTodayUser = null;
-            let acceptedToday = false;
-            for (const e of events) {
-              if (e.type === 'pick_accepted' && e.data.channelId === channel && e.data.name === name) {
-                acceptedTodayUser = e.data.user;
-                acceptedToday = true;
-                break;
+            // Get the current queue and ensure it's properly ordered by lastAcceptedDate
+            const { getRotationSchedule } = require('./utils/rotationHelpers');
+            let schedule = getRotationSchedule(this.queueStore, channel, name, members);
+            
+            // Sort the queue by lastAcceptedDate to ensure proper order
+            // Users with no lastAcceptedDate (never accepted) come first
+            // Then users ordered by lastAcceptedDate (oldest first = front of queue)
+            schedule.sort((a, b) => {
+              // If neither has been accepted, maintain current order
+              if (!a.lastAcceptedDate && !b.lastAcceptedDate) {
+                return 0;
               }
-            }
-
-            // Determine anchor date for next picks
-            let anchorDate = nowTz;
-            if (cfg.days?.includes(nowTz.toFormat('ccc').toLowerCase().slice(0,3))) {
-              if (acceptedToday) {
-                // If today's pick is accepted, anchor from next valid pick day
-                anchorDate = nowTz.plus({ days: 1 });
-                while (!cfg.days.includes(anchorDate.toFormat('ccc').toLowerCase().slice(0,3))) {
-                  anchorDate = anchorDate.plus({ days: 1 });
-                }
-              } // else, today is a pick day and not accepted: anchor from today
-            } else {
-              // Today is not a pick day: anchor from next valid pick day
-              anchorDate = nowTz.plus({ days: 1 });
-              while (!cfg.days.includes(anchorDate.toFormat('ccc').toLowerCase().slice(0,3))) {
-                anchorDate = anchorDate.plus({ days: 1 });
-              }
-            }
-
-            // Generate enough pick dates for the current queue
-            const members = cfg.members || [];
-            const schedule = this.getRotationSchedule(channel, name, members);
-            const currentCycle = schedule[0] || [];
-            const nextCycle = schedule[1] || [];
-            let displayCount;
-            if (cfg.show_full_cycle) {
-              displayCount = currentCycle.length + nextCycle.length;
-            } else {
-              displayCount = currentCycle.length;
-            }
-            const occurrences = getNextOccurrences(cfg, displayCount, anchorDate.toJSDate());
-
+              // If only one has been accepted, the one without date comes first
+              if (!a.lastAcceptedDate) return -1;
+              if (!b.lastAcceptedDate) return 1;
+              // Both have been accepted, sort by date (oldest first)
+              return a.lastAcceptedDate.localeCompare(b.lastAcceptedDate);
+            });
+            
             // Debug logging for rotation config and queue state
             console.log(`[INFO] Overview for rotation '${name}':`);
             console.log(`[INFO]   cfg:`, JSON.stringify(cfg));
             console.log(`[INFO]   members:`, JSON.stringify(members));
-            console.log(`[INFO]   currentCycle:`, JSON.stringify(currentCycle));
-            console.log(`[INFO]   currentCycle.length:`, currentCycle.length);
-            console.log(`[INFO]   occurrences:`, JSON.stringify(occurrences));
-            console.log(`[INFO]   occurrences.length:`, occurrences.length);
+            console.log(`[INFO]   schedule:`, JSON.stringify(schedule));
+            console.log(`[INFO]   schedule.length:`, schedule.length);
 
-            // Build display rows: assign each member their date
+            // Build display rows: show queue in order with last accepted dates
             let displayRows = [];
-            if (currentCycle.length === 0 && nextCycle.length === 0) {
+            if (schedule.length === 0) {
               displayRows.push({ empty: true });
             } else {
-              // Current cycle
-              for (let i = 0; i < currentCycle.length && i < occurrences.length; i++) {
+              // Show queue in order
+              for (let i = 0; i < schedule.length; i++) {
                 displayRows.push({
-                  date: occurrences[i],
-                  user: currentCycle[i].user,
-                  status: 'future',
-                  isDeferred: currentCycle[i].isDeferred || false,
-                  skipIndex: i,
-                  cycle: 'current'
+                  user: schedule[i].user,
+                  isSkipped: schedule[i].isSkipped || false,
+                  lastAcceptedDate: schedule[i].lastAcceptedDate,
+                  skipIndex: i
                 });
-              }
-              // Divider between cycles if showing full cycle and nextCycle exists
-              if (cfg.show_full_cycle && nextCycle.length > 0) {
-                displayRows.push({ divider: true });
-                // Next cycle
-                for (let j = 0; j < nextCycle.length && (currentCycle.length + j) < occurrences.length; j++) {
-                  displayRows.push({
-                    date: occurrences[currentCycle.length + j],
-                    user: nextCycle[j].user,
-                    status: 'future',
-                    isDeferred: nextCycle[j].isDeferred || false,
-                    skipIndex: currentCycle.length + j,
-                    cycle: 'next'
-                  });
-                }
               }
             }
             console.log(`[INFO] displayRows.length for rotation '${name}':`, displayRows.length);
@@ -939,48 +812,41 @@ class DillBot {
               }
               if (row.empty) {
                 console.log(`[INFO] Rendering placeholder for rotation '${name}'.`);
-                blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_No scheduled picks at the moment._' } });
+                blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_No members in queue._' } });
                 continue;
               }
-              const formattedDate = formatDateTz(row.date, cfg.tz);
               let userText = `<@${row.user}>`;
-              if (row.isDeferred) userText += ' _(deferred)_';
-              let statusText = '';
-              let accessory = null;
-              if (row.status === 'accepted') {
-                statusText = '   :white_check_mark:';
-              } else if (row.status === 'pending') {
-                statusText = '   _Pending_';
-                accessory = {
-                  type: 'button',
-                  text: { type: 'plain_text', text: 'Skip', emoji: true },
-                  action_id: 'future_skip',
-                  value: JSON.stringify({ channel, name, user: row.user, index: row.skipIndex })
-                };
-              } else if (row.status === 'future') {
-                accessory = {
-                  type: 'button',
-                  text: { type: 'plain_text', text: 'Skip', emoji: true },
-                  action_id: 'future_skip',
-                  value: JSON.stringify({ channel, name, user: row.user, index: row.skipIndex })
-                };
+              if (row.isSkipped) userText += ' _(skipped)_';
+              
+              // Format last accepted date
+              let dateText = '';
+              if (row.lastAcceptedDate) {
+                dateText = ` • Last accepted: ${row.lastAcceptedDate}`;
+              } else {
+                dateText = ' • Never accepted';
               }
+              
+              let accessory = {
+                type: 'button',
+                text: { type: 'plain_text', text: 'Skip', emoji: true },
+                action_id: 'future_skip',
+                value: JSON.stringify({ channel, name, user: row.user, index: row.skipIndex })
+              };
+              
               blocks.push({
                 type: 'section',
-                text: { type: 'mrkdwn', text: `• ${formattedDate}: ${userText}${statusText}` },
-                ...(accessory ? { accessory } : {})
+                text: { type: 'mrkdwn', text: `• ${userText}${dateText}` },
+                accessory
               });
             }
             console.log(`[INFO] Final blocks for rotation '${name}':`, JSON.stringify(blocks, null, 2));
-            // --- END ROBUST, STABLE OVERVIEW LOGIC ---
+            // --- END SIMPLIFIED OVERVIEW LOGIC ---
           } catch (error) {
-            console.error(`Error calculating next dates for "${name}":`, error);
-            blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Could not calculate schedule._' } });
+            console.error(`Error loading queue for "${name}":`, error);
+            blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Could not load queue._' } });
           }
-        } else if (members.length === 0) {
-          blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_This rotation has no members._' } });
         } else {
-          blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_Rotation is missing a schedule (days, time, or timezone)._' } });
+          blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '_This rotation has no members._' } });
         }
 
         blocks.push({
@@ -1024,8 +890,8 @@ class DillBot {
       const time = view.state.values.dill_new_rotation_time.dill_new_rotation_time_input.value;
       const tz = view.state.values.dill_new_rotation_tz.dill_new_rotation_tz_input.selected_option.value;
       const members = view.state.values.dill_new_rotation_members.dill_new_rotation_members_input.selected_users;
-      const showFullCycle = view.state.values.dill_new_rotation_show_full_cycle.dill_new_rotation_show_full_cycle_input.value;
-      const timeout = view.state.values.dill_new_rotation_timeout.dill_new_rotation_timeout_input.value;
+
+
 
       if (!name) {
         await client.views.update({
@@ -1061,8 +927,8 @@ class DillBot {
         cfg.time = time;
         cfg.tz = tz;
         cfg.members = members;
-        cfg.show_full_cycle = showFullCycle === 'true';
-        cfg.timeout = parseInt(timeout);
+
+
         this.configStore.setItem(channel, name, cfg);
         this.configStore.save();
         await this.openSelectModal(client, body.trigger_id, channel);
@@ -1074,8 +940,8 @@ class DillBot {
           time: time,
           tz: tz,
           members: members,
-          show_full_cycle: showFullCycle === 'true',
-          timeout: parseInt(timeout)
+
+
         };
         this.configStore.setItem(channel, name, newRotation);
         this.configStore.save();
@@ -1178,13 +1044,7 @@ class DillBot {
         text: `A new rotation pick for ${name}`,
         blocks
       });
-      // Set timeout for this pick if configured
-      this.timeoutService.setTimeoutForPick(
-        channel, 
-        response.ts, 
-        { name, user: turn.user }, 
-        cfg.timeout
-      );
+
     } catch (error) {
       console.error(`[ERROR] Failed to send pick message for ${name} in ${channel}.`, error);
     }
@@ -1193,58 +1053,7 @@ class DillBot {
     await this.createBackup();
   }
 
-  /**
-   * Handles pick timeout.
-   */
-  async handlePickTimeout(channelId, messageTs, pick) {
-    try {
-      // 1. Post the timeout notice in the thread
-      await slackApiCall(this.app.client.chat.postMessage, {
-        channel: channelId,
-        thread_ts: messageTs,
-        text: `*${pick.name}*: <@${pick.user}> did not respond in time. Moving to the next person.`
-      });
 
-      // 2. Advance the queue (get next user)
-      const cfg = this.configStore.getItem(channelId, pick.name) || {};
-      const nextTurn = require('./utils/rotationHelpers').handleUserSkip(
-        this.queueStore,
-        channelId,
-        pick.name,
-        pick.user,
-        cfg
-      );
-
-      // 3. Update the original message for the new user
-      // Use rotation timezone for display
-      const { DateTime } = require('luxon');
-      const { buildPickBlocks } = require('./utils/slackHelpers');
-      const pickDate = DateTime.now().setZone(cfg.tz).toJSDate();
-      const now = DateTime.now().setZone(cfg.tz);
-      const pickDateTz = DateTime.fromJSDate(pickDate).setZone(cfg.tz);
-      const expired = pickDateTz < now;
-      const blocks = buildPickBlocks(pick.name, nextTurn.user, cfg.tz, pickDate, expired);
-      await slackApiCall(this.app.client.chat.update, {
-        channel: channelId,
-        ts: messageTs,
-        text: `A new rotation pick for ${pick.name}`,
-        blocks
-      });
-
-      // 4. Update the state store to point this message to the new user
-      this.timeoutService.setTimeoutForPick(
-        channelId,
-        messageTs,
-        { name: pick.name, user: nextTurn.user },
-        cfg.timeout
-      );
-    } catch (error) {
-      console.error(`[ERROR] Failed to handle timeout for ${pick.name}:`, error);
-    }
-
-    // After successful timeout handling, create backup
-    await this.createBackup();
-  }
 
   /**
    * Gets rotation schedule with proper error handling.
@@ -1252,6 +1061,55 @@ class DillBot {
   getRotationSchedule(channel, name, members) {
     const { getRotationSchedule } = require('./utils/rotationHelpers');
     return getRotationSchedule(this.queueStore, channel, name, members);
+  }
+
+  /**
+   * Performs daily reset of skip status for all rotations.
+   * This is called by the scheduler service daily at 00:01 UTC.
+   * @deprecated This method is deprecated. Use performRotationDailyReset instead.
+   */
+  async performDailyReset() {
+    console.log('[INFO] Performing daily reset of skip status for all rotations');
+    
+    const { resetDailySkips } = require('./utils/rotationHelpers');
+    const channels = this.configStore.get() || {};
+    
+    for (const channelId in channels) {
+      const channelConfig = channels[channelId];
+      for (const rotationName in channelConfig) {
+        const config = channelConfig[rotationName];
+        if (config && Array.isArray(config.members)) {
+          try {
+            resetDailySkips(this.queueStore, channelId, rotationName, config);
+          } catch (error) {
+            console.error(`[ERROR] Failed to reset daily skips for rotation '${rotationName}' in channel ${channelId}:`, error);
+          }
+        }
+      }
+    }
+    
+    console.log('[INFO] Completed daily reset of skip status');
+  }
+
+  /**
+   * Performs daily reset of skip status for a specific rotation.
+   * This is called by the scheduler service daily at 00:01 in the rotation's timezone.
+   * 
+   * @param {string} channel - The Slack channel ID
+   * @param {string} name - The rotation name
+   * @param {object} config - The rotation configuration
+   */
+  async performRotationDailyReset(channel, name, config) {
+    console.log(`[INFO] Performing daily reset of skip status for rotation '${name}' in channel ${channel} (timezone: ${config.tz})`);
+    
+    const { resetDailySkips } = require('./utils/rotationHelpers');
+    
+    try {
+      resetDailySkips(this.queueStore, channel, name, config);
+      console.log(`[INFO] Completed daily reset of skip status for rotation '${name}' in channel ${channel}`);
+    } catch (error) {
+      console.error(`[ERROR] Failed to reset daily skips for rotation '${name}' in channel ${channel}:`, error);
+    }
   }
 
   /**
@@ -1277,8 +1135,7 @@ class DillBot {
     // 3. Clean up analytics data for this rotation
     this.cleanupRotationAnalytics(channel, name);
     
-    // 4. Clean up timeout state data for this rotation
-    this.cleanupRotationTimeouts(channel, name);
+
     
     console.log(`[INFO] Completed cleanup for rotation "${name}" in channel ${channel}`);
   }
@@ -1324,33 +1181,7 @@ class DillBot {
     }
   }
 
-  /**
-   * Removes all timeout state data related to a specific rotation.
-   * 
-   * @param {string} channel - The Slack channel ID
-   * @param {string} name - The rotation name
-   */
-  cleanupRotationTimeouts(channel, name) {
-    const stateData = this.stateStore.data || {};
-    let cleaned = false;
-    
-    // Check if this channel has any timeout data
-    if (stateData[channel]) {
-      for (const messageTs in stateData[channel]) {
-        const pickData = stateData[channel][messageTs];
-        // Remove timeout data for this specific rotation
-        if (pickData && pickData.name === name) {
-          this.stateStore.deleteItem(channel, messageTs);
-          cleaned = true;
-        }
-      }
-    }
-    
-    if (cleaned) {
-      this.stateStore.save();
-      console.log(`[INFO] Cleaned up timeout data for rotation "${name}" in channel ${channel}`);
-    }
-  }
+
 
   /**
    * Renames all data associated with a rotation when its name is changed.
@@ -1386,8 +1217,7 @@ class DillBot {
     // 3. Update analytics data to use the new rotation name
     this.renameRotationAnalytics(channel, oldName, newName);
     
-    // 4. Update timeout state data to use the new rotation name
-    this.renameRotationTimeouts(channel, oldName, newName);
+
     
     console.log(`[INFO] Completed renaming rotation data from "${oldName}" to "${newName}" in channel ${channel}`);
   }
@@ -1437,35 +1267,7 @@ class DillBot {
     }
   }
 
-  /**
-   * Updates all timeout state data to use the new rotation name.
-   * 
-   * @param {string} channel - The Slack channel ID
-   * @param {string} oldName - The old rotation name
-   * @param {string} newName - The new rotation name
-   */
-  renameRotationTimeouts(channel, oldName, newName) {
-    const stateData = this.stateStore.data || {};
-    let updated = false;
-    
-    // Check if this channel has any timeout data
-    if (stateData[channel]) {
-      for (const messageTs in stateData[channel]) {
-        const pickData = stateData[channel][messageTs];
-        // Update timeout data for this specific rotation
-        if (pickData && pickData.name === oldName) {
-          pickData.name = newName;
-          this.stateStore.setItem(channel, messageTs, pickData);
-          updated = true;
-        }
-      }
-    }
-    
-    if (updated) {
-      this.stateStore.save();
-      console.log(`[INFO] Updated timeout data for rotation rename from "${oldName}" to "${newName}" in channel ${channel}`);
-    }
-  }
+
 
   /**
    * Schedules all rotations from storage.
@@ -1480,7 +1282,13 @@ class DillBot {
       Object.keys(rotationsInChannel).forEach(name => {
         const cfg = this.configStore.getItem(channel, name);
         if (cfg?.days) {
-          this.schedulerService.scheduleJob(channel, name, cfg, this.startPick.bind(this));
+          this.schedulerService.scheduleJob(
+            channel, 
+            name, 
+            cfg, 
+            this.startPick.bind(this),
+            this.performRotationDailyReset.bind(this)
+          );
         }
       });
     });
@@ -1659,8 +1467,7 @@ class DillBot {
     const shutdown = async (signal) => {
       console.log(`\n🛑 Received ${signal}, shutting down gracefully...`);
       try {
-        this.timeoutService.stopTimeoutReaper();
-        console.log('✅ Timeout reaper stopped');
+
         this.schedulerService.stopAllJobs();
         console.log('✅ Scheduler jobs stopped');
         // Close HTTP server if it exists

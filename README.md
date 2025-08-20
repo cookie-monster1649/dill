@@ -14,11 +14,11 @@ Please excuse the AI's sense of note taking. It doesn't fully understand what it
 
 -   Member: A user added to a rotation, eligible to be randomly selected for tasks. Members can be managed, added, or removed from the rotation.
 
--   Cycle: A randomized list within a rotation containing all its members. Each cycle has a finite, random order of members. Only the current, next, and after cycles (3 total) are calculated and stored for practical purposes but this limit is kept flexible for potential feature expansion.
+-   Queue: A single ordered list of rotation members. The queue is ordered by date of last accepted pick, with least recently accepted users at the front, ensuring fair distribution of tasks.
 
--   Pick: When a rotation's schedule triggers, a pick is made – a specific member is selected for a particular day. The pick's cycle and any deferral status (edge case) are associated with it.
+-   Pick: When a rotation's schedule triggers, a pick is made – a specific member is selected for a particular day. The pick is taken from the front of the queue.
 
--   Queue: A sequential list of picks generated from the cycles of a rotation, providing an easy way to track upcoming picks. The queue stores information about each pick's cycle and any deferral status.
+-   Skip: When a user skips a pick, they are moved to the end of the queue until the next day, when skip status is reset.
 
 
 
@@ -28,13 +28,10 @@ Rotation
 ├─ Schedule (frequency, days, trigger time, timezone)
 │
 ├─ Members (list of users)
-│  ├─ Cycle 1 (random order)
-│  └─ Cycle 2 (random order)
-│    ...
 │
-└─ Queue (sequential list of picks from cycles)
-   ├─ Pick 1 (member, cycle, deferral status)
-   ├─ Pick 2 (member, cycle, deferral status)
+└─ Queue (ordered list, last accepted user first)
+   ├─ Pick 1 (member, skip status)
+   ├─ Pick 2 (member, skip status)
    └─...
 ```
 
@@ -42,15 +39,15 @@ Rotation
 
 -   Create, Edit, and Delete Rotations: Easily manage multiple, independent rotations within any Slack channel for managing on-call rotations, dividing project tasks, organizing meeting facilitators or more.
     
--   Round Robin Strategy: All rotations automatically follow a simple round-robin (first-in, first-out) queue.
+-   Fair Distribution Strategy: All rotations automatically follow a fair distribution system where the queue is ordered by date of last accepted pick, with least recently accepted users at the front, ensuring everyone gets equal opportunities.
 
 -   Flexible operation: When the rotation picks a member triggered based on the schedule, a post is created which informs the rotation name, the date of the rotation, the member picked, and options to Accept, or Skip are present on the post. 
     
--   Automatic Queue Reset for cycles: Each rotation is populated from the member list. When a cycle is formed (each cycle containing all members from the list) the member list is randomized into a queue. Each time a new cycle is required, this queue is created and stored so that it can be persistently retrieves. 
+-   Automatic Queue Management: Each rotation maintains a single ordered list of members. When a pick is accepted, that member is moved to the front of the queue. When a pick is skipped, that member is moved to the end of the queue until the next day.
 
 -   Persistent Storage: Your rotation configurations and user queues are saved locally in `configs.json` and `rotations.json`, so they persist even if the bot restarts.
 
--   Graceful handling of changes: As teams should be flexible, this system can gracefully manage when users are added or removed from the member list, even mid-cycle. This also applies to changes to the trigger date/time and more. 
+-   Graceful handling of changes: As teams should be flexible, this system can gracefully manage when users are added or removed from the member list. This also applies to changes to the trigger date/time and more. 
 
 
 ### Slash Commands
@@ -61,9 +58,9 @@ The bot is controlled through a primary slash command, `/dill`, with several sub
     
 -   `/dill pick [rotation-name]`: Manually triggers a pick from the specified rotation.
     
--   `/dill reset [rotation-name]`: Instantly resets and randomizes the order of a rotation's queue including all calculated cycles.
+-   `/dill reset [rotation-name]`: Instantly resets and randomizes the order of a rotation's queue.
 
--   `/dill me`: Presents a private message to the user triggering the command returning rotations they're a member in and the date of the next pick for their user. 
+ 
     
 -   `/dill help`: Displays a private brief, ephemeral help message.
 
@@ -88,7 +85,7 @@ This will clear all data and allow the system to start fresh.
 
 ### Interactive UI & Workflow
 
--   Central Management Modal: The `/dill` command opens a user-friendly modal that lists all existing rotations and shows a preview of the next 5 upcoming picks for each (by default), and when relevant separated by a subtle line between cycles. Optionally you can set per rotation to show all picks for the full current cycle and next cycle.
+-   Central Management Modal: The `/dill` command opens a user-friendly modal that lists all existing rotations and shows a preview of the next few upcoming picks for each (by default). Optionally you can set per rotation to show more picks in the queue.
     
 -   Live UI Updates: When you save changes to a rotation, the main list automatically refreshes to show the latest state. This also applies when a user is skipped from within the Central Management Modal. 
     
@@ -106,19 +103,19 @@ This will clear all data and allow the system to start fresh.
 
 -   Advanced Scheduling Frequency: Configure rotations to run on a `Weekly`, `Fortnightly` (every 2 weeks), or `Monthly` (every 4 weeks) basis.
 
--   Equal allocation: In order to maintain equality across the picks, each cycle contains each member once (with the exception of an edge case if they're the last user in a given cycle). If a user skips, they still have their turn within the cycle, but are pushed to the back of that cycle's queue. 
-    
+-   Fair Distribution: The system ensures fair distribution by ordering the queue by date of last accepted pick, with least recently accepted users at the front. This means everyone gets equal opportunities over time.
+
 -   Flexible Day & Time Selection: Set schedules to run on specific days of the week at a specific time (30 minute intervals).
     
 -   Global Timezones: Set the schedule for any timezone using a simple UTC offset dropdown (from `UTC-12:00` to `UTC+14:00`).
     
--   Optional Timeouts: You can set an optional timeout (in minutes). If a user doesn't respond in time, they are automatically skipped. If left blank, the bot will wait indefinitely.
+
     
  
 
--   Central Skip function: For scheduling ahead of time, the 'Skip' function can be manually triggered for any pick within any cycle from within the Central Management Modal, putting them to the back of that cycle's queue.
+-   Central Skip function: For scheduling ahead of time, the 'Skip' function can be manually triggered for any pick from within the Central Management Modal, putting them to the end of the queue until the next day.
 
--   Edge case management: When a pick is skipped but is also at the end of a given cycle's queue, then the member's pick for that cycle is added to the next cycle with the tag "deferred". This is the only exception for the "one pick per member per cycle" rule, where a cycle may contain the member's standard pick, but also the deferred pick from the previous cycle. 
+-   Daily Reset: Skip status is automatically reset each day at 00:01 UTC, ensuring that skipped users get another chance the next day. 
     
 
 ## Setup and Installation
@@ -206,7 +203,7 @@ This bot has been refactored into a modular architecture for better maintainabil
 ### Quick Overview
 - **Entry Point**: `src/index.js` - Simple startup file
 - **Main App**: `src/app.js` - Application orchestrator
-- **Services**: `src/services/` - Business logic (analytics, scheduling, timeouts)
+- **Services**: `src/services/` - Business logic (analytics, scheduling)
 - **Utils**: `src/utils/` - Helper functions (dates, rotations, Slack API)
 - **Stores**: `src/stores/` - Data persistence layer
 - **Handlers**: `src/handlers/` - Slack interaction responses

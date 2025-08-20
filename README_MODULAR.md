@@ -46,7 +46,6 @@ dill/
 #### 🔧 Services (`src/services/`)
 - **AnalyticsService**: Tracks user interactions and events
 - **SchedulerService**: Manages cron jobs for rotation scheduling
-- **TimeoutService**: Handles automatic pick timeouts
 
 #### 🛠️ Utils (`src/utils/`)
 - **dateHelpers.js**: Date calculations, timezone handling, week numbers
@@ -145,9 +144,7 @@ const occurrences = getNextOccurrences(config, 5);
 - **Timezone Support**: Full timezone support with UTC offset selection
 - **Frequency Options**: Weekly, fortnightly, or monthly rotations
 
-### Timeout Handling
-- **Automatic Timeouts**: If a user doesn't respond, the pick automatically moves to the next person
-- **Background Processing**: Timeout reaper runs every 30 seconds to check for expired picks
+
 
 ## 🧪 Testing and Debugging
 

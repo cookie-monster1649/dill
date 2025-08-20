@@ -169,10 +169,11 @@ class ActionHandlers {
     const messageTs = body.message.ts;
     const responder = body.user.id;
     
-    // Get pick state before tracking event
-    const pickState = this.bot.timeoutService.getPickData(channelId, messageTs);
-    if (!pickState) return;
-    const { name, user } = pickState;
+    // Extract rotation info from message blocks
+    const { extractRotationInfo } = require('../utils/slackHelpers');
+    const rotationInfo = extractRotationInfo(body.message.blocks);
+    if (!rotationInfo) return;
+    const { rotationName: name, userId: user } = rotationInfo;
     // Get rotation config for timezone
     const cfg = this.bot.configStore.getItem(channelId, name) || {};
     const date = new Date();
@@ -185,35 +186,19 @@ class ActionHandlers {
       messageTs,
       name, // rotation name
       user, // picked user
-      date: dateISO, // ISO date for easier querying
-      ...pickState // optionally include all pickState fields for debugging
+      date: dateISO // ISO date for easier querying
     });
   
-    // --- Remove picked user from current cycle (progress round robin) ---
-    const schedule = this.bot.queueStore.getItem(channelId, name) || [];
-    if (Array.isArray(schedule[0])) {
-      // Remove the picked user from the current cycle
-      schedule[0] = schedule[0].filter(turn => turn.user !== user);
-      this.bot.queueStore.setItem(channelId, name, schedule);
-      this.bot.queueStore.save();
-    }
+    // --- Reorder rotation so accepted user is first ---
+    const { reorderAfterAccept } = require('../utils/rotationHelpers');
+    reorderAfterAccept(this.bot.queueStore, channelId, name, user, cfg);
 
     // Use rotation timezone for display
     const dateString = formatDateTz(date, cfg.tz);
   
-    // Clean up the state so the buttons can't be used again
-    this.bot.timeoutService.removePickTimeout(channelId, messageTs);
 
-    // --- Robust startFromDate handling: delete after first pick ---
-    if (cfg.startFromDate) {
-      const pickDateISO = date.toISOString().split('T')[0];
-      const startFromISO = new Date(cfg.startFromDate).toISOString().split('T')[0];
-      if (pickDateISO === startFromISO) {
-        delete cfg.startFromDate;
-        this.bot.configStore.setItem(channelId, name, cfg);
-        this.bot.configStore.save();
-      }
-    }
+
+
 
     const newText = `*${name}*: <@${user}>\n*Date*: ${dateString}\n*Status*: Accepted ✅`;
     await client.chat.update({
@@ -245,31 +230,21 @@ class ActionHandlers {
       messageTs
     });
 
-    // Retrieve the current pick state
-    const pickState = this.bot.timeoutService.getPickData(channelId, messageTs);
-    if (!pickState) return;  // nothing to do
+    // Extract rotation info from message blocks
+    const { extractRotationInfo } = require('../utils/slackHelpers');
+    const rotationInfo = extractRotationInfo(body.message.blocks);
+    if (!rotationInfo) return;  // nothing to do
 
-    const { name, user: skippedUser } = pickState;
+    const { rotationName: name, userId: skippedUser } = rotationInfo;
     const cfg = this.bot.configStore.getItem(channelId, name) || {};
 
     //
     // ─── ROTATION LOGIC ────────────────────────────────────────────────────────────
     //
-    // Fetch the existing schedule from the queue store
-    const schedule = this.bot.queueStore.getItem(channelId, name) || [];
-    const currentCycle = Array.isArray(schedule[0]) ? schedule[0] : [];
-
-    // Remove the skipped user from wherever they are in the cycle
-    const newCycle = currentCycle.filter(turn => turn.user !== skippedUser);
-    // Push them to the end of the current cycle
-    newCycle.push({ user: skippedUser });
-
-    // Rebuild the schedule with the updated current cycle
-    const updatedSchedule = [ newCycle, ...schedule.slice(1) ];
-    this.bot.queueStore.setItem(channelId, name, updatedSchedule);
-
-    // The next user to pick is now the head of the updated cycle
-    const nextUser = newCycle[0]?.user;
+    // Use the new simplified rotation logic
+    const { handleUserSkip } = require('../utils/rotationHelpers');
+    const nextTurn = handleUserSkip(this.bot.queueStore, channelId, name, skippedUser, cfg);
+    const nextUser = nextTurn?.user;
     //
     // ────────────────────────────────────────────────────────────────────────────────
     //
@@ -295,13 +270,7 @@ class ActionHandlers {
       blocks
     });
 
-    // Update the timeout service so this message now maps to the new user
-    this.bot.timeoutService.setTimeoutForPick(
-      channelId,
-      messageTs,
-      { name, user: nextUser },
-      cfg.timeout
-    );
+
 
     // Persist a backup of the updated queue state
     await this.bot.createBackup();
@@ -324,7 +293,8 @@ class ActionHandlers {
       const { channel, name, index } = parsedValue;
       const cfg = this.bot.configStore.getItem(channel, name) || {};
       
-      // Handle the future skip
+      // Handle the future skip using new simplified logic
+      const { handleFutureSkip } = require('../utils/rotationHelpers');
       handleFutureSkip(this.bot.queueStore, channel, name, index, cfg);
       
       // Try to update the modal view
@@ -475,33 +445,10 @@ class ActionHandlers {
     const time = v.schedule_time.time_input.selected_time;
     const frequency = v.frequency_block.frequency_select.selected_option?.value || 'weekly';
     const tzValue = v.schedule_tz.tz_select.selected_option?.value || 'Etc/GMT+0';
-    const timeoutValue = v.timeout_block.timeout_input.value;
 
     const oldCfg = this.bot.configStore.getItem(channel, editingName);
     const oldMembers = oldCfg?.members || [];
-    // Extract Start From Date (optional)
-    let startFromDate = v.start_from_date_block?.start_from_date_input?.selected_date;
-    if (startFromDate) {
-      // Convert YYYY-MM-DD to ISO string at midnight UTC
-      startFromDate = new Date(startFromDate + 'T00:00:00.000Z').toISOString();
-    } else if (oldCfg?.startFromDate) {
-      startFromDate = oldCfg.startFromDate;
-    } else {
-      // Default to today
-      startFromDate = new Date().toISOString();
-    }
     
-    let timeout = null;
-    if (timeoutValue && !isNaN(parseInt(timeoutValue))) {
-      const parsedTimeout = parseInt(timeoutValue);
-      if (parsedTimeout >= this.bot.config.MIN_TIMEOUT_MINUTES && 
-          parsedTimeout <= this.bot.config.MAX_TIMEOUT_MINUTES) {
-        timeout = parsedTimeout;
-      }
-    }
-    
-    const displayOpts = v.display_options_block.display_options_select.selected_options.map(o => o.value);
-
     await ack();
     
     const newConfig = {
@@ -509,10 +456,7 @@ class ActionHandlers {
       time, 
       members: newMembers,
       tz: tzValue, 
-      timeout, 
       frequency,
-      show_full_cycle: displayOpts.includes('show_full_cycle'),
-      startFromDate,
       startDate: oldCfg?.startDate || new Date().toISOString()
     };
 
@@ -531,40 +475,26 @@ class ActionHandlers {
         console.log(`[INFO] Removing ${membersRemoved.length} members from rotation "${newName}": ${membersRemoved.join(', ')}`);
       }
       
-      let schedule = this.bot.getRotationSchedule(channel, newName, oldMembers);
-      schedule = schedule.map(cycle => cycle.filter(turn => !membersRemoved.includes(turn.user)));
+      // Use new simplified rotation logic
+      const { getRotationSchedule, generateShuffledRotation } = require('../utils/rotationHelpers');
+      let schedule = getRotationSchedule(this.bot.queueStore, channel, newName, oldMembers);
+      
+      // Remove members that were removed from the rotation
+      schedule = schedule.filter(turn => !membersRemoved.includes(turn.user));
 
       if (membersAdded.length > 0) {
-        const { generateShuffledCycle } = require('../utils/rotationHelpers');
-        
         console.log(`[INFO] Adding ${membersAdded.length} new members to rotation "${newName}": ${membersAdded.join(', ')}`);
-        // For each future cycle, append new members to the end. If the cycle doesn't exist, create it as a shuffled cycle of all current members.
-        for (let i = 1; i <= 2; i++) {
-          if (schedule.length > i) {
-            // Append new members to the end of the cycle
-            for (const user of membersAdded) {
-              // Only add if not already present in the cycle
-              if (!schedule[i].some(turn => turn.user === user)) {
-                schedule[i].push({ user, isDeferred: false });
-              }
-            }
-            console.log(`[INFO] Appended new members to cycle ${i}`);
-          } else {
-            // Create the cycle as a shuffled cycle of all current members
-            schedule.push(generateShuffledCycle(newMembers));
-            console.log(`[INFO] Created new cycle ${i} with all members`);
-          }
+        // Add new members to the end of the rotation
+        for (const user of membersAdded) {
+          schedule.push({ user, isSkipped: false, lastAcceptedDate: null });
         }
       }
       
       this.bot.queueStore.setItem(channel, newName, schedule);
     } else {
-      const { generateShuffledCycle } = require('../utils/rotationHelpers');
-      const schedule = [
-        generateShuffledCycle(newMembers),
-        generateShuffledCycle(newMembers),
-        generateShuffledCycle(newMembers)
-      ];
+      // Create new rotation with shuffled members
+      const { generateShuffledRotation } = require('../utils/rotationHelpers');
+      const schedule = generateShuffledRotation(newMembers);
       this.bot.queueStore.setItem(channel, newName, schedule);
     }
 

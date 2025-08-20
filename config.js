@@ -10,14 +10,10 @@ module.exports = {
   // Analytics settings
   ANALYTICS_RETENTION_DAYS: 90,
   
-  // Timeout settings
-  DEFAULT_TIMEOUT_MINUTES: 180,
-  MAX_TIMEOUT_MINUTES: 1440, // 24 hours
-  MIN_TIMEOUT_MINUTES: 1,
+
   
   // Display settings
-  MAX_DISPLAY_ITEMS: 3,
-  MAX_DISPLAY_ITEMS_FULL_CYCLE: 20, // When show_full_cycle is enabled
+  MAX_DISPLAY_ITEMS: 10,
   MAX_ROTATION_NAME_LENGTH: 50,
   
   // Validation patterns

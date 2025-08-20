@@ -1,168 +1,26 @@
 {
-  "C09501PRB4M": {
+  "C09B59HV39Q": {
     "test": [
-      [
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        },
-        {
-          "user": "U095Y3URNET",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        }
-      ],
-      [
-        {
-          "user": "U095Y3URNET",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        }
-      ],
-      [
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "U095Y3URNET",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        }
-      ]
-    ],
-    "test2": [
-      [
-        {
-          "user": "U095Y3URNET",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        },
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        }
-      ],
-      [
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U095Y3URNET",
-          "isDeferred": false
-        },
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        }
-      ],
-      [
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U095Y3URNET",
-          "isDeferred": false
-        },
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        }
-      ]
-    ],
-    "test3": [
-      [
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "U095Y3URNET",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        }
-      ],
-      [
-        {
-          "user": "U095Y3URNET",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        },
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        }
-      ],
-      [
-        {
-          "user": "U09516WPPQS",
-          "isDeferred": false
-        },
-        {
-          "user": "U095Y3URNET",
-          "isDeferred": false
-        },
-        {
-          "user": "USLACKBOT",
-          "isDeferred": false
-        },
-        {
-          "user": "U09501PF30V",
-          "isDeferred": false
-        }
-      ]
+      {
+        "user": "U09501PF30V",
+        "isSkipped": false,
+        "lastAcceptedDate": "2025-08-20"
+      },
+      {
+        "user": "USLACKBOT",
+        "isSkipped": false,
+        "lastAcceptedDate": null
+      },
+      {
+        "user": "U09516WPPQS",
+        "isSkipped": false,
+        "lastAcceptedDate": null
+      },
+      {
+        "user": "U095Y3URNET",
+        "isSkipped": true,
+        "lastAcceptedDate": null
+      }
     ]
   }
 }

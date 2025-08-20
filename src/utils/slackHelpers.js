@@ -150,12 +150,7 @@ function buildNewRotationView(channel, preName = '', existingConfig = null, time
     { text: { type: 'plain_text', text: 'Sun' }, value: 'sun' }
   ];
 
-  const displayOptions = [
-    { 
-      text: { type: 'plain_text', text: 'Show full current and next cycle in overview' }, 
-      value: 'show_full_cycle' 
-    }
-  ];
+
 
   const frequencyOptions = [
     { text: { type: 'plain_text', text: 'Weekly' }, value: 'weekly' },
@@ -167,8 +162,7 @@ function buildNewRotationView(channel, preName = '', existingConfig = null, time
   const initialDayOptions = existingConfig?.days ? 
     dayOptions.filter(opt => existingConfig.days.includes(opt.value)) : [];
   
-  const initialDisplayOptions = existingConfig?.show_full_cycle ? 
-    [displayOptions[0]] : [];
+
   
   const initialFrequencyOption = existingConfig?.frequency ? 
     frequencyOptions.find(opt => opt.value === existingConfig.frequency) : 
@@ -267,58 +261,51 @@ function buildNewRotationView(channel, preName = '', existingConfig = null, time
         } 
       },
 
-      // Start From Date selection (optional)
-      { 
-        type: 'input',
-        optional: true,
-        block_id: 'start_from_date_block',
-        label: { type: 'plain_text', text: 'Start From Date (first matching day after this will be the first rotation)' },
-        element: {
-          type: 'datepicker',
-          action_id: 'start_from_date_input',
-          placeholder: { type: 'plain_text', text: 'Select a date' },
-          ...(existingConfig?.startFromDate && { initial_date: existingConfig.startFromDate.split('T')[0] })
-        }
-      },
+
       
-      { type: 'divider' },
-      
-      // Timeout (optional)
-      { 
-        type: 'input', 
-        optional: true, 
-        block_id: 'timeout_block', 
-        label: { type: 'plain_text', text: 'Timeout (minutes)' },
-        element: {
-          type: 'plain_text_input',
-          action_id: 'timeout_input',
-          placeholder: { type: 'plain_text', text: '(optional) e.g., 10' },
-          ...(existingConfig?.timeout && { initial_value: existingConfig.timeout.toString() })
-        } 
-      },
-      
-      { type: 'divider' },
-      
-      // Display options (optional)
-      { 
-        type: 'input', 
-        optional: true, 
-        block_id: 'display_options_block', 
-        label: { type: 'plain_text', text: 'Display Options' },
-        element: {
-          type: 'checkboxes',
-          action_id: 'display_options_select',
-          ...(initialDisplayOptions.length > 0 && { initial_options: initialDisplayOptions }),
-          options: displayOptions
-        }
-      }
+
     ]
   };
+}
+
+/**
+ * Extracts rotation information from Slack message blocks.
+ * 
+ * @param {Array} blocks - The Slack message blocks
+ * @returns {object|null} Object with rotationName and userId, or null if not found
+ */
+function extractRotationInfo(blocks) {
+  if (!Array.isArray(blocks)) return null;
+  
+  let rotationName = null;
+  let userId = null;
+  
+  // Extract rotation name from block_id
+  for (const block of blocks) {
+    if (block.block_id && block.block_id.startsWith('dill_confirm::')) {
+      rotationName = block.block_id.replace('dill_confirm::', '');
+      break;
+    }
+  }
+  
+  // Extract user ID from text content
+  for (const block of blocks) {
+    if (block.text && block.text.text) {
+      const match = block.text.text.match(/<@([A-Z0-9]+)>/);
+      if (match) {
+        userId = match[1];
+        break;
+      }
+    }
+  }
+  
+  return rotationName && userId ? { rotationName, userId } : null;
 }
 
 module.exports = {
   slackApiCall,
   RateLimiter,
   buildPickBlocks,
-  buildNewRotationView
+  buildNewRotationView,
+  extractRotationInfo
 }; 
