@@ -20,6 +20,9 @@ pids
 *.seed
 *.pid.lock
 
+# Process lock files
+.dill-bot.lock
+
 # Coverage directory used by tools like istanbul
 coverage/
 

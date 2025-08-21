@@ -103,24 +103,34 @@ class DillBot {
       reconnectionBackoff: 1000, // Start with 1 second
     });
 
-    // Add error handling for socket mode connection issues
+    // Add comprehensive error handling for socket mode connection issues
     socketReceiver.client.on('unable_to_socket_mode_start', async () => {
       console.error('[ERROR] Unable to start Socket Mode client');
-      process.exit(1);
+      // Don't exit immediately, let the retry logic handle reconnection
+      console.log('[INFO] Will attempt to reconnect in 30 seconds...');
+      setTimeout(() => {
+        console.log('[INFO] Attempting to restart Socket Mode client...');
+        this.restartSocketMode();
+      }, 30000);
     });
 
     socketReceiver.client.on('unable_to_send_socket_request', async (error) => {
       console.error('[ERROR] Unable to send socket request:', error);
     });
 
-    socketReceiver.client.on('error', (error) => {
-      console.error('[ERROR] Socket Mode client error:', error);
-    });
-
     // Handle connection close and attempt reconnection
     socketReceiver.client.on('close', (code, reason) => {
       console.warn(`[WARN] Socket Mode connection closed (code: ${code}, reason: ${reason})`);
       // Don't exit immediately, let the retry logic handle reconnection
+      if (reason === 'too_many_websockets') {
+        console.error('[ERROR] Too many WebSocket connections detected. This usually means multiple bot instances are running.');
+        console.log('[INFO] Please ensure only one instance of the bot is running.');
+        console.log('[INFO] Will attempt to reconnect in 60 seconds...');
+        setTimeout(() => {
+          console.log('[INFO] Attempting to reconnect after too_many_websockets error...');
+          this.restartSocketMode();
+        }, 60000);
+      }
     });
 
     // Handle WebSocket errors that might cause the state machine error
@@ -129,7 +139,31 @@ class DillBot {
       // Log additional context for debugging
       if (error.message && error.message.includes('server explicit disconnect')) {
         console.error('[ERROR] Server explicitly disconnected - this may be due to network issues or Slack service problems');
+        console.log('[INFO] Will attempt to reconnect in 30 seconds...');
+        setTimeout(() => {
+          console.log('[INFO] Attempting to reconnect after server disconnect...');
+          this.restartSocketMode();
+        }, 30000);
       }
+    });
+
+    // Handle unhandled promise rejections specifically for socket mode
+    process.on('unhandledRejection', (reason, promise) => {
+      console.error('[FATAL] Unhandled Rejection at:', promise, 'reason:', reason);
+      
+      // Check if this is the specific socket mode error we're seeing
+      if (reason && reason.message && reason.message.includes('server explicit disconnect')) {
+        console.error('[ERROR] Handling server explicit disconnect error gracefully...');
+        console.log('[INFO] Will attempt to restart Socket Mode client in 30 seconds...');
+        setTimeout(() => {
+          console.log('[INFO] Attempting to restart after unhandled rejection...');
+          this.restartSocketMode();
+        }, 30000);
+        return; // Don't exit the process
+      }
+      
+      // For other unhandled rejections, log but don't exit immediately
+      console.error('[ERROR] Unhandled promise rejection - continuing execution...');
     });
 
     // Store socket receiver for potential reconnection
@@ -401,9 +435,9 @@ class DillBot {
       );
       const cfg = matchKey ? this.configStore.getItem(channel, matchKey) : null;
       if (cfg) {
-        // Check if a pick was already accepted for this rotation today
+        // Check if a pick was already accepted for this rotation today (in rotation's timezone)
         const today = new Date();
-        const todayISO = today.toISOString().split('T')[0];
+        const todayISO = getIsoDateTz(today, cfg.tz); // Use rotation's timezone
         const events = this.analyticsService.analyticsStore.getItem('events', todayISO) || [];
         let acceptedToday = false;
         
@@ -423,9 +457,11 @@ class DillBot {
           });
         }
 
-        // Determine if today is a scheduled day
+        // Determine if today is a scheduled day (in rotation's timezone)
+        const { DateTime } = require('luxon');
+        const nowTz = DateTime.now().setZone(cfg.tz);
         const weekdayMap = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-        const todayDay = weekdayMap[today.getDay()];
+        const todayDay = weekdayMap[nowTz.weekday % 7]; // Luxon uses 1-7, JS uses 0-6
         if (!cfg.days.includes(todayDay)) {
           await client.chat.postEphemeral({
             channel,
@@ -1541,14 +1577,7 @@ class DillBot {
       }, 5000);
     });
 
-    process.on('unhandledRejection', (reason, promise) => {
-      console.error('[FATAL] Unhandled Rejection at:', promise, 'reason:', reason);
-      // Exit after a delay, similar to uncaughtException
-      setTimeout(() => {
-        console.error('[FATAL] Exiting due to unhandled promise rejection');
-        process.exit(1);
-      }, 5000);
-    });
+    // Note: unhandledRejection is now handled in initializeSlackApp() with better logic
   }
 
   /**
@@ -1601,6 +1630,41 @@ class DillBot {
       if (Math.random() < 0.1) {
         console.log('[INFO] Slack connection health check: OK');
       }
+    }
+  }
+
+  /**
+   * Restarts the Socket Mode client to recover from connection issues.
+   */
+  async restartSocketMode() {
+    try {
+      console.log('[INFO] Restarting Socket Mode client...');
+      
+      // Close existing connection if it exists
+      if (this.socketReceiver && this.socketReceiver.client) {
+        try {
+          await this.socketReceiver.client.disconnect();
+        } catch (disconnectError) {
+          console.warn('[WARN] Error disconnecting existing client:', disconnectError.message);
+        }
+      }
+      
+      // Wait a moment for cleanup
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      
+      // Reinitialize the Slack app with a new socket receiver
+      this.initializeSlackApp();
+      
+      // Start the app again
+      await this.app.start();
+      
+      console.log('[INFO] Socket Mode client restarted successfully');
+    } catch (error) {
+      console.error('[ERROR] Failed to restart Socket Mode client:', error);
+      console.log('[INFO] Will attempt to restart again in 60 seconds...');
+      setTimeout(() => {
+        this.restartSocketMode();
+      }, 60000);
     }
   }
 }

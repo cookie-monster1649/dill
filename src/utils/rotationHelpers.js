@@ -1,3 +1,5 @@
+const { getIsoDateTz } = require('./dateHelpers');
+
 /**
  * @typedef {Object} Turn
  * @property {string} user       - The user ID.
@@ -214,11 +216,13 @@ function reorderAfterAccept(queueStore, channel, name, acceptedUserId, config, r
   
   if (acceptedIndex !== -1) {
     // Update the user's last accepted date and reset skip status
-    schedule[acceptedIndex].lastAcceptedDate = new Date().toISOString().split('T')[0]; // YYYY-MM-DD format
+    // Use timezone-aware date function to get the correct date in the rotation's timezone
+    const now = new Date();
+    schedule[acceptedIndex].lastAcceptedDate = getIsoDateTz(now, config.tz); // YYYY-MM-DD format in rotation timezone
     schedule[acceptedIndex].isSkipped = false;
     
     persistSchedule(queueStore, channel, name, schedule);
-    console.log(`[INFO] Accepted pick for '${name}' - ${acceptedUserId} marked as accepted on ${schedule[acceptedIndex].lastAcceptedDate}`);
+    console.log(`[INFO] Accepted pick for '${name}' - ${acceptedUserId} marked as accepted on ${schedule[acceptedIndex].lastAcceptedDate} (timezone: ${config.tz})`);
   } else {
     console.warn(`[WARN] Accepted user '${acceptedUserId}' not found in rotation '${name}'`);
   }

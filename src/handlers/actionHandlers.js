@@ -7,7 +7,7 @@
 
 const { slackApiCall } = require('../utils/slackHelpers');
 const { handleUserSkip, handleFutureSkip } = require('../utils/rotationHelpers');
-const { formatDateTz } = require('../utils/dateHelpers');
+const { formatDateTz, getIsoDateTz } = require('../utils/dateHelpers');
 const { DateTime } = require('luxon');
 const { buildPickBlocks } = require('../utils/slackHelpers');
 
@@ -268,7 +268,7 @@ class ActionHandlers {
     // Get rotation config for timezone
     const cfg = this.bot.configStore.getItem(channelId, name) || {};
     const date = new Date();
-    const dateISO = date.toISOString().split('T')[0];
+    const dateISO = getIsoDateTz(date, cfg.tz); // Use timezone-aware date for analytics
 
     // Track acceptance event with more context
     this.bot.analyticsService.trackEvent('pick_accepted', {
@@ -277,7 +277,7 @@ class ActionHandlers {
       messageTs,
       name, // rotation name
       user, // picked user
-      date: dateISO // ISO date for easier querying
+      date: dateISO // ISO date for easier querying (in rotation timezone)
     });
   
     // --- Reorder rotation so accepted user is first ---
