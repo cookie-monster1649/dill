@@ -24,6 +24,20 @@
           "date": "2025-08-21"
         }
       }
+    ],
+    "2025-08-28": [
+      {
+        "timestamp": "2025-08-28T00:11:47.670Z",
+        "type": "pick_accepted",
+        "data": {
+          "channelId": "C09B59HV39Q",
+          "responder": "U09501PF30V",
+          "messageTs": "1756339899.325879",
+          "name": "test",
+          "user": "U095Y3URNET",
+          "date": "2025-08-28"
+        }
+      }
     ]
   }
 }

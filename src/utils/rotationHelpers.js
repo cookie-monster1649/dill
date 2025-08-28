@@ -130,22 +130,20 @@ function handleUserSkip(queueStore, channel, name, skippedUserId, config, random
   let schedule = getRotationSchedule(queueStore, channel, name, members, randomFn);
 
   const idx = schedule.findIndex(t => t.user === skippedUserId);
-  if (idx === -1) {
-    console.warn(`[WARN] Skipped user '${skippedUserId}' not in current rotation.`);
-    // If user not found, just return the next user in line
-    return schedule[0] || null;
+  if (idx !== -1) {
+    // Remove the skipped user and move them to the end of the queue
+    const [skippedTurn] = schedule.splice(idx, 1);
+    skippedTurn.isSkipped = true;
+    schedule.push(skippedTurn);
+    
+    persistSchedule(queueStore, channel, name, schedule);
+    console.log(`[INFO] Skipped user '${skippedUserId}' in '${name}' - moved to end of queue, next user: ${schedule[0]?.user}`);
+  } else {
+    console.warn(`[WARN] Skipped user '${skippedUserId}' not found in rotation '${name}'`);
   }
-
-  // Remove the skipped user and move them to the end of the queue
-  const [skippedTurn] = schedule.splice(idx, 1);
-  skippedTurn.isSkipped = true;
-  schedule.push(skippedTurn);
 
   // Return the next user (now at the front) without removing them from queue
   const next = schedule[0] || null;
-  
-  persistSchedule(queueStore, channel, name, schedule);
-  console.log(`[INFO] Skipped user '${skippedUserId}' in '${name}' - moved to end of queue, next user: ${next?.user}`);
   return next;
 }
 
@@ -196,7 +194,7 @@ function peekNextUser(queueStore, channel, name, config) {
 
 /**
  * Handles a pick acceptance by updating the user's last accepted date.
- * The queue will be reordered during the next daily reset based on this date.
+ * The queue will be reordered based on this date.
  * This should be called after a pick is accepted.
  *
  * @param {object} queueStore         - The queue storage instance
@@ -220,6 +218,21 @@ function reorderAfterAccept(queueStore, channel, name, acceptedUserId, config, r
     const now = new Date();
     schedule[acceptedIndex].lastAcceptedDate = getIsoDateTz(now, config.tz); // YYYY-MM-DD format in rotation timezone
     schedule[acceptedIndex].isSkipped = false;
+    
+    // Reorder the queue based on last accepted dates
+    // Users with no lastAcceptedDate (never accepted) come first
+    // Then users ordered by lastAcceptedDate (oldest first = front of queue)
+    schedule.sort((a, b) => {
+      // If neither has been accepted, maintain current order
+      if (!a.lastAcceptedDate && !b.lastAcceptedDate) {
+        return 0;
+      }
+      // If only one has been accepted, the one without date comes first
+      if (!a.lastAcceptedDate) return -1;
+      if (!b.lastAcceptedDate) return 1;
+      // Both have been accepted, sort by date (oldest first)
+      return a.lastAcceptedDate.localeCompare(b.lastAcceptedDate);
+    });
     
     persistSchedule(queueStore, channel, name, schedule);
     console.log(`[INFO] Accepted pick for '${name}' - ${acceptedUserId} marked as accepted on ${schedule[acceptedIndex].lastAcceptedDate} (timezone: ${config.tz})`);

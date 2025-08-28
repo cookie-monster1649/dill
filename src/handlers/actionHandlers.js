@@ -280,7 +280,7 @@ class ActionHandlers {
       date: dateISO // ISO date for easier querying (in rotation timezone)
     });
   
-    // --- Reorder rotation so accepted user is first ---
+    // --- Update the user's last accepted date and reorder the queue ---
     const { reorderAfterAccept } = require('../utils/rotationHelpers');
     reorderAfterAccept(this.bot.queueStore, channelId, name, user, cfg);
 
@@ -332,7 +332,7 @@ class ActionHandlers {
     //
     // ─── ROTATION LOGIC ────────────────────────────────────────────────────────────
     //
-    // Use the new simplified rotation logic
+    // Mark the user as skipped and get the next user
     const { handleUserSkip } = require('../utils/rotationHelpers');
     const nextTurn = handleUserSkip(this.bot.queueStore, channelId, name, skippedUser, cfg);
     const nextUser = nextTurn?.user;
