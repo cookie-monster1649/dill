@@ -1,6 +1,6 @@
 {
   "C09B59HV39Q": {
-    "test": {
+    "Retro": {
       "days": [
         "mon",
         "tue",
@@ -8,16 +8,16 @@
         "thu",
         "fri"
       ],
-      "time": "07:00",
+      "time": "08:00",
       "members": [
-        "U09516WPPQS",
         "U09501PF30V",
-        "U095Y3URNET",
-        "USLACKBOT"
+        "U09516WPPQS",
+        "USLACKBOT",
+        "U095Y3URNET"
       ],
-      "tz": "Etc/GMT-10",
+      "tz": "Australia/Sydney",
       "frequency": "weekly",
-      "startDate": "2025-08-20T07:53:02.519Z"
+      "startDate": "2026-04-08T23:52:08.058Z"
     }
   }
 }

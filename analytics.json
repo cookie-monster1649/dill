@@ -11,31 +11,26 @@
         }
       }
     ],
-    "2025-08-21": [
+    "2026-04-08": [
       {
-        "timestamp": "2025-08-21T05:50:10.279Z",
-        "type": "pick_accepted",
+        "timestamp": "2026-04-08T23:52:22.504Z",
+        "type": "pick_skipped",
         "data": {
           "channelId": "C09B59HV39Q",
           "responder": "U09501PF30V",
-          "messageTs": "1755755408.216079",
-          "name": "test",
-          "user": "U09516WPPQS",
-          "date": "2025-08-21"
+          "messageTs": "1775692340.625089"
         }
-      }
-    ],
-    "2025-08-28": [
+      },
       {
-        "timestamp": "2025-08-28T00:11:47.670Z",
+        "timestamp": "2026-04-08T23:52:27.621Z",
         "type": "pick_accepted",
         "data": {
           "channelId": "C09B59HV39Q",
           "responder": "U09501PF30V",
-          "messageTs": "1756339899.325879",
-          "name": "test",
-          "user": "U095Y3URNET",
-          "date": "2025-08-28"
+          "messageTs": "1775692340.625089",
+          "name": "Retro",
+          "user": "U09501PF30V",
+          "date": "2026-04-09"
         }
       }
     ]

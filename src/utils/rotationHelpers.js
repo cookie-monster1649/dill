@@ -7,6 +7,32 @@ const { getIsoDateTz } = require('./dateHelpers');
  * @property {string|null} lastAcceptedDate - ISO date string of when this user last accepted a pick, or null if never accepted.
  */
 
+// ── Shared sort comparator ────────────────────────────────────────────────────
+
+/**
+ * Sorts Turn objects by lastAcceptedDate ascending; null (never accepted) sorts
+ * before any date so unaccepted members always reach the front of the queue.
+ *
+ * Example order after sort:
+ *   [
+ *     { user: 'U3', lastAcceptedDate: null },       // never picked → first
+ *     { user: 'U1', lastAcceptedDate: '2024-10-01' }, // oldest pick → second
+ *     { user: 'U2', lastAcceptedDate: '2024-11-15' }, // most recent → last
+ *   ]
+ *
+ * @param {Turn} a
+ * @param {Turn} b
+ * @returns {number}
+ */
+function compareByLastAccepted(a, b) {
+  if (!a.lastAcceptedDate && !b.lastAcceptedDate) return 0;
+  if (!a.lastAcceptedDate) return -1;
+  if (!b.lastAcceptedDate) return 1;
+  return a.lastAcceptedDate.localeCompare(b.lastAcceptedDate);
+}
+
+// ── Store helpers ─────────────────────────────────────────────────────────────
+
 /**
  * Transactionally set and save the queueStore.
  * @private
@@ -219,21 +245,7 @@ function reorderAfterAccept(queueStore, channel, name, acceptedUserId, config, r
     schedule[acceptedIndex].lastAcceptedDate = getIsoDateTz(now, config.tz); // YYYY-MM-DD format in rotation timezone
     schedule[acceptedIndex].isSkipped = false;
     
-    // Reorder the queue based on last accepted dates
-    // Users with no lastAcceptedDate (never accepted) come first
-    // Then users ordered by lastAcceptedDate (oldest first = front of queue)
-    schedule.sort((a, b) => {
-      // If neither has been accepted, maintain current order
-      if (!a.lastAcceptedDate && !b.lastAcceptedDate) {
-        return 0;
-      }
-      // If only one has been accepted, the one without date comes first
-      if (!a.lastAcceptedDate) return -1;
-      if (!b.lastAcceptedDate) return 1;
-      // Both have been accepted, sort by date (oldest first)
-      return a.lastAcceptedDate.localeCompare(b.lastAcceptedDate);
-    });
-    
+    schedule.sort(compareByLastAccepted);
     persistSchedule(queueStore, channel, name, schedule);
     console.log(`[INFO] Accepted pick for '${name}' - ${acceptedUserId} marked as accepted on ${schedule[acceptedIndex].lastAcceptedDate} (timezone: ${config.tz})`);
   } else {
@@ -260,27 +272,14 @@ function resetDailySkips(queueStore, channel, name, config) {
     turn.isSkipped = false;
   });
 
-  // Reorder the queue based on last accepted dates
-  // Users with no lastAcceptedDate (never accepted) come first
-  // Then users ordered by lastAcceptedDate (oldest first = front of queue)
-  schedule.sort((a, b) => {
-    // If neither has been accepted, maintain current order
-    if (!a.lastAcceptedDate && !b.lastAcceptedDate) {
-      return 0;
-    }
-    // If only one has been accepted, the one without date comes first
-    if (!a.lastAcceptedDate) return -1;
-    if (!b.lastAcceptedDate) return 1;
-    // Both have been accepted, sort by date (oldest first)
-    return a.lastAcceptedDate.localeCompare(b.lastAcceptedDate);
-  });
-
+  schedule.sort(compareByLastAccepted);
   persistSchedule(queueStore, channel, name, schedule);
   console.log(`[INFO] Reset daily skips and reordered queue for rotation '${name}'`);
   console.log(`[INFO] New queue order: ${schedule.map(t => `${t.user}${t.lastAcceptedDate ? ` (accepted: ${t.lastAcceptedDate})` : ' (never accepted)'}`).join(' → ')}`);
 }
 
 module.exports = {
+  compareByLastAccepted,
   generateShuffledRotation,
   getRotationSchedule,
   getNextUser,
@@ -288,5 +287,5 @@ module.exports = {
   handleFutureSkip,
   peekNextUser,
   reorderAfterAccept,
-  resetDailySkips
+  resetDailySkips,
 };

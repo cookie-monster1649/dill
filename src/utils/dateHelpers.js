@@ -153,22 +153,86 @@ function formatDate(date) {
 }
 
 /**
- * Generates timezone options for the UI dropdown.
- * Creates options for UTC offsets from +12 to -14.
- * 
- * @returns {Array} Array of timezone option objects for Slack UI
+ * Generates timezone options for the rotation form dropdown.
+ *
+ * Uses IANA named timezones (e.g. Australia/Sydney) instead of fixed-offset
+ * Etc/GMT zones so that rotations automatically follow daylight saving time.
+ * Sorted by standard UTC offset, west-to-east.
+ *
+ * Backwards compatibility: configs saved with old Etc/GMT values continue to
+ * work at runtime (Luxon and cron both accept them). The edit modal just won't
+ * show a pre-selected value for those configs – the user picks once and the new
+ * IANA value is saved going forward.
+ *
+ * @returns {Array<{text: {type: string, text: string}, value: string}>}
  */
 function generateTimezoneOptions() {
-  return Array.from({ length: 27 }, (_, i) => {
-    const offset = 12 - i; // Generates offsets from +12 down to -14
-    const label = `UTC${offset >= 0 ? '+' : ''}${offset.toString().padStart(2, '0')}:00`;
-    // Etc/GMT convention is inverted from standard UTC offsets
-    const zone = `Etc/GMT${offset > 0 ? `-${offset}` : `+${Math.abs(offset)}`}`;
-    return { 
-      text: { type: 'plain_text', text: label }, 
-      value: zone 
-    };
-  });
+  // ── Zone list ──────────────────────────────────────────────────────────────
+  // Offset shown is standard (winter) time. DST-observing zones are labelled
+  // so users know their clocks shift; fixed-offset zones note "(no DST)".
+  //
+  // Example rendered entry: "(UTC-05:00) New York / Toronto"
+  const zones = [
+    // ── Americas ──
+    { label: '(UTC-12:00) Baker Island',                    value: 'Etc/GMT+12'                    },
+    { label: '(UTC-11:00) Pago Pago',                       value: 'Pacific/Pago_Pago'             },
+    { label: '(UTC-10:00) Hawaii (no DST)',                  value: 'Pacific/Honolulu'              },
+    { label: '(UTC-09:30) Marquesas Islands',                value: 'Pacific/Marquesas'             },
+    { label: '(UTC-09:00) Alaska',                          value: 'America/Anchorage'             },
+    { label: '(UTC-08:00) Los Angeles / Vancouver',          value: 'America/Los_Angeles'           },
+    { label: '(UTC-07:00) Denver / Salt Lake City',          value: 'America/Denver'                },
+    { label: '(UTC-07:00) Phoenix (no DST)',                 value: 'America/Phoenix'               },
+    { label: '(UTC-06:00) Chicago / Mexico City',            value: 'America/Chicago'               },
+    { label: '(UTC-05:00) New York / Toronto',               value: 'America/New_York'              },
+    { label: '(UTC-04:00) Halifax / Caracas',                value: 'America/Halifax'               },
+    { label: '(UTC-03:30) Newfoundland',                     value: 'America/St_Johns'              },
+    { label: '(UTC-03:00) São Paulo',                        value: 'America/Sao_Paulo'             },
+    { label: '(UTC-03:00) Buenos Aires (no DST)',            value: 'America/Argentina/Buenos_Aires'},
+    // ── Atlantic ──
+    { label: '(UTC-02:00) South Georgia',                   value: 'Atlantic/South_Georgia'        },
+    { label: '(UTC-01:00) Azores',                          value: 'Atlantic/Azores'               },
+    // ── Europe / Africa ──
+    { label: '(UTC+00:00) London / Dublin / Lisbon',         value: 'Europe/London'                 },
+    { label: '(UTC+01:00) Paris / Berlin / Rome / Lagos',    value: 'Europe/Paris'                  },
+    { label: '(UTC+02:00) Cairo / Helsinki / Kyiv',          value: 'Europe/Helsinki'               },
+    { label: '(UTC+03:00) Moscow / Istanbul / Nairobi',      value: 'Europe/Moscow'                 },
+    { label: '(UTC+03:00) Riyadh / Kuwait (no DST)',         value: 'Asia/Riyadh'                   },
+    // ── Asia ──
+    { label: '(UTC+03:30) Tehran',                          value: 'Asia/Tehran'                   },
+    { label: '(UTC+04:00) Dubai / Muscat (no DST)',          value: 'Asia/Dubai'                    },
+    { label: '(UTC+04:30) Kabul (no DST)',                   value: 'Asia/Kabul'                    },
+    { label: '(UTC+05:00) Karachi / Tashkent (no DST)',      value: 'Asia/Karachi'                  },
+    { label: '(UTC+05:30) Mumbai / Delhi / Colombo (no DST)',value: 'Asia/Kolkata'                  },
+    { label: '(UTC+05:45) Kathmandu (no DST)',               value: 'Asia/Kathmandu'                },
+    { label: '(UTC+06:00) Dhaka / Almaty (no DST)',          value: 'Asia/Dhaka'                    },
+    { label: '(UTC+06:30) Yangon (no DST)',                  value: 'Asia/Yangon'                   },
+    { label: '(UTC+07:00) Bangkok / Jakarta / Hanoi (no DST)',value: 'Asia/Bangkok'                 },
+    { label: '(UTC+08:00) Singapore / Kuala Lumpur (no DST)',value: 'Asia/Singapore'                },
+    { label: '(UTC+08:00) Beijing / Shanghai / Taipei (no DST)',value: 'Asia/Shanghai'              },
+    // ── Australia ──
+    { label: '(UTC+08:00) Perth (no DST)',                   value: 'Australia/Perth'               },
+    { label: '(UTC+08:45) Eucla (no DST)',                   value: 'Australia/Eucla'               },
+    { label: '(UTC+09:00) Tokyo / Osaka (no DST)',           value: 'Asia/Tokyo'                    },
+    { label: '(UTC+09:00) Seoul (no DST)',                   value: 'Asia/Seoul'                    },
+    { label: '(UTC+09:30) Darwin (no DST)',                  value: 'Australia/Darwin'              },
+    { label: '(UTC+09:30) Adelaide',                         value: 'Australia/Adelaide'            },
+    { label: '(UTC+10:00) Brisbane (no DST)',                value: 'Australia/Brisbane'            },
+    { label: '(UTC+10:00) Sydney / Melbourne',               value: 'Australia/Sydney'              },
+    { label: '(UTC+10:30) Lord Howe Island',                 value: 'Australia/Lord_Howe'           },
+    // ── Pacific ──
+    { label: '(UTC+11:00) Noumea / Honiara (no DST)',        value: 'Pacific/Noumea'                },
+    { label: '(UTC+12:00) Auckland / Wellington',            value: 'Pacific/Auckland'              },
+    { label: '(UTC+12:00) Fiji',                             value: 'Pacific/Fiji'                  },
+    { label: '(UTC+12:45) Chatham Islands',                  value: 'Pacific/Chatham'               },
+    { label: '(UTC+13:00) Tonga (no DST)',                   value: 'Pacific/Tongatapu'             },
+    { label: '(UTC+13:00) Samoa',                            value: 'Pacific/Apia'                  },
+    { label: '(UTC+14:00) Line Islands (no DST)',            value: 'Pacific/Kiritimati'            },
+  ];
+
+  return zones.map(({ label, value }) => ({
+    text: { type: 'plain_text', text: label },
+    value,
+  }));
 }
 
 const { DateTime } = require('luxon');
