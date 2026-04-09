@@ -6,6 +6,8 @@
 
 const { buildNewRotationView } = require('../utils/slackHelpers');
 const { compareByLastAccepted, getRotationSchedule } = require('../utils/rotationHelpers');
+const { isUserOnLeave } = require('./leaveHelpers');
+const { DateTime } = require('luxon');
 
 // ── Main Overview Modal ───────────────────────────────────────────────────────
 
@@ -222,9 +224,16 @@ function buildQueueBlocks(bot, channel, name, cfg, members) {
     return [{ type: 'section', text: { type: 'mrkdwn', text: '_No members in queue._' } }];
   }
 
+  // Check leave status once per render using today's date in the rotation's timezone
+  const todayIso = DateTime.now().setZone(cfg.tz || 'UTC').toISODate();
+
   return schedule.map((entry, i) => {
     let userText = `<@${entry.user}>`;
-    if (entry.isSkipped) userText += ' _(skipped)_';
+    if (isUserOnLeave(bot.leaveStore, channel, entry.user, todayIso)) {
+      userText += ' _(on leave)_';
+    } else if (entry.isSkipped) {
+      userText += ' _(skipped)_';
+    }
 
     const dateText = entry.lastAcceptedDate
       ? ` • Last accepted: ${entry.lastAcceptedDate}`

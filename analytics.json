@@ -1,1 +1,18 @@
-{}
+{
+  "events": {
+    "2026-04-09": [
+      {
+        "timestamp": "2026-04-09T01:12:19.519Z",
+        "type": "pick_accepted",
+        "data": {
+          "channelId": "C09B59HV39Q",
+          "responder": "U09501PF30V",
+          "messageTs": "1775696164.158209",
+          "name": "Sweep",
+          "user": "U09516WPPQS",
+          "date": "2026-04-09"
+        }
+      }
+    ]
+  }
+}

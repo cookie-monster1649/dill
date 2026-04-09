@@ -3,7 +3,16 @@ node_modules/
 .env.local
 .env.*.local
 
-# Data files (backup)
+# Runtime data files – populated at startup from the Slack backup.
+# These must NOT be committed; they contain live user/rotation data.
+configs.json
+rotations.json
+activestate.json
+analytics.json
+leave.json
+bad-slack-backup.json
+
+# Data file backups
 *.json.bak
 *.json.backup
 
