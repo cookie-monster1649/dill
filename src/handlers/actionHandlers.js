@@ -6,7 +6,7 @@
  */
 
 const { slackApiCall } = require('../utils/slackHelpers');
-const { handleUserSkip, handleFutureSkip } = require('../utils/rotationHelpers');
+const { compareByLastAccepted, handleUserSkip, handleFutureSkip } = require('../utils/rotationHelpers');
 const { formatDateTz, getIsoDateTz } = require('../utils/dateHelpers');
 const { DateTime } = require('luxon');
 const { buildPickBlocks } = require('../utils/slackHelpers');
@@ -333,7 +333,6 @@ class ActionHandlers {
     // ─── ROTATION LOGIC ────────────────────────────────────────────────────────────
     //
     // Mark the user as skipped and get the next user
-    const { handleUserSkip } = require('../utils/rotationHelpers');
     const nextTurn = handleUserSkip(this.bot.queueStore, channelId, name, skippedUser, cfg);
     const nextUser = nextTurn?.user;
     //
@@ -384,8 +383,6 @@ class ActionHandlers {
       const { channel, name, index } = parsedValue;
       const cfg = this.bot.configStore.getItem(channel, name) || {};
       
-      // Handle the future skip using new simplified logic
-      const { handleFutureSkip } = require('../utils/rotationHelpers');
       handleFutureSkip(this.bot.queueStore, channel, name, index, cfg);
       
       // Try to update the modal view
@@ -675,18 +672,7 @@ class ActionHandlers {
       });
       
       if (hasChanges) {
-        // Reorder the schedule based on new last accepted dates
-        schedule.sort((a, b) => {
-          // If neither has been accepted, maintain current order
-          if (!a.lastAcceptedDate && !b.lastAcceptedDate) {
-            return 0;
-          }
-          // If only one has been accepted, the one without date comes first
-          if (!a.lastAcceptedDate) return -1;
-          if (!b.lastAcceptedDate) return 1;
-          // Both have been accepted, sort by date (oldest first)
-          return a.lastAcceptedDate.localeCompare(b.lastAcceptedDate);
-        });
+        schedule.sort(compareByLastAccepted);
         
         // Save the updated schedule
         this.bot.queueStore.setItem(channel, rotationName, schedule);
