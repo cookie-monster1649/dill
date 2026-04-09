@@ -99,6 +99,18 @@ async function buildRotationsViewBlocks(bot, channel) {
   const rotationNames = Object.keys(channelConfig);
   const blocks = [];
 
+  // ── Tab navigation ────────────────────────────────────────────────────────
+  // Slack has no native tabs; simulated with a two-button row at the top.
+  // "Rotations" is primary (highlighted) because we're on the Rotations view.
+  blocks.push({
+    type: 'actions',
+    elements: [
+      { type: 'button', text: { type: 'plain_text', text: 'Rotations' }, action_id: 'open_rotations_tab', style: 'primary', value: channel },
+      { type: 'button', text: { type: 'plain_text', text: 'Leave Calendar' }, action_id: 'open_leave_tab', value: channel },
+    ],
+  });
+  blocks.push({ type: 'divider' });
+
   const validRotations = rotationNames.filter(r => {
     const cfg = channelConfig[r];
     return typeof cfg === 'object' && cfg !== null && Array.isArray(cfg.days);
@@ -161,6 +173,27 @@ async function buildRotationsViewBlocks(bot, channel) {
   return blocks;
 }
 
+/**
+ * Returns the full Slack view payload for the Rotations overview modal.
+ * Used by the open_rotations_tab action to switch back from the Leave view
+ * via views.update without reopening a new modal.
+ *
+ * @param {object} bot
+ * @param {string} channel
+ * @returns {Promise<object>} Slack view payload
+ */
+async function buildRotationsView(bot, channel) {
+  const blocks = await buildRotationsViewBlocks(bot, channel);
+  return {
+    type: 'modal',
+    callback_id: 'dill_select',
+    private_metadata: channel,
+    title: { type: 'plain_text', text: 'Dill Rotations' },
+    close: { type: 'plain_text', text: 'Close' },
+    blocks,
+  };
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /**
@@ -210,4 +243,4 @@ function buildQueueBlocks(bot, channel, name, cfg, members) {
   });
 }
 
-module.exports = { openSelectModal, openNewRotationModal, buildNewRotationViewForBot, buildRotationsViewBlocks };
+module.exports = { openSelectModal, openNewRotationModal, buildNewRotationViewForBot, buildRotationsViewBlocks, buildRotationsView };

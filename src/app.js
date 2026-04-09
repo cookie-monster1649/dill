@@ -12,6 +12,7 @@
 //   /dill help|status|reset|pick   →  src/commands/adminCommands.js
 //   /dill restore-backup etc.      →  src/commands/backupCommands.js
 //   Button/modal callbacks         →  src/handlers/actionHandlers.js
+//   Leave calendar UI              →  src/handlers/leaveHandlers.js
 
 require('dotenv').config();
 
@@ -32,9 +33,10 @@ const { setupSocketReceiver }    = require('./bot/connection');
 const { startHttpServer, setupGracefulShutdown } = require('./bot/lifecycle');
 const { startPick, scheduleAll, performRotationDailyReset } = require('./bot/pickLifecycle');
 const { cleanupRotationData, renameRotationData }           = require('./bot/rotationData');
-const { openSelectModal, openNewRotationModal, buildNewRotationViewForBot, buildRotationsViewBlocks } = require('./bot/modalBuilders');
+const { openSelectModal, openNewRotationModal, buildNewRotationViewForBot, buildRotationsViewBlocks, buildRotationsView } = require('./bot/modalBuilders');
 const { handleHelpCommand, handleStatusCommand, handleResetCommand, handlePickCommand } = require('./commands/adminCommands');
 const { handleRestoreBackupCommand, handleDeleteBackupCommand, handleDeleteBackupConfirm, handleKillKillKillCommand } = require('./commands/backupCommands');
+const { openLeaveModal, handleLeaveAddOpen, handleLeaveAddSubmit, handleLeaveRemove } = require('./handlers/leaveHandlers');
 
 const config = require('../config');
 
@@ -50,6 +52,7 @@ class DillBot {
     this.configStore   = new NestedStore('configs.json');
     this.queueStore    = new NestedStore('rotations.json');
     this.stateStore    = new NestedStore('activestate.json');
+    this.leaveStore    = new NestedStore('leave.json');
 
     this.analyticsService  = new AnalyticsService(config.ANALYTICS_RETENTION_DAYS);
     this.schedulerService  = new SchedulerService();
@@ -116,6 +119,31 @@ class DillBot {
     this.app.action('accept',               handlers.handleAcceptAction.bind(handlers));
     this.app.action('skip',                 handlers.handleSkipAction.bind(handlers));
     this.app.action('future_skip',          handlers.handleFutureSkipAction.bind(handlers));
+
+    // ── Leave actions / views ──────────────────────────────────────────────
+    // Both tab buttons use views.update to swap the modal content in place,
+    // so the user never sees a second modal opening on top of the first.
+    this.app.action('open_leave_tab', async ({ ack, body, client }) => {
+      await ack();
+      const channel = body.view?.private_metadata;
+      return openLeaveModal(this, client, body.view.id, body.view.hash, channel);
+    });
+    this.app.action('open_rotations_tab', async ({ ack, body, client }) => {
+      await ack();
+      const channel = body.view?.private_metadata;
+      try {
+        const view = await buildRotationsView(this, channel);
+        await client.views.update({ view_id: body.view.id, hash: body.view.hash, view });
+      } catch (e) {
+        console.error('[ERROR] Failed to switch to Rotations tab:', e);
+      }
+    });
+    this.app.action('leave_add_open', async ({ ack, action, body, client }) => {
+      await ack();
+      return handleLeaveAddOpen(this, client, body.trigger_id, action.value);
+    });
+    this.app.action('leave_remove',   async (payload) => handleLeaveRemove(this, payload));
+    this.app.view('dill_leave_add',   async (payload) => handleLeaveAddSubmit(this, payload));
   }
 
   // ── Slash Command Router ─────────────────────────────────────────────────────
@@ -169,7 +197,7 @@ class DillBot {
     this.persistentStorageService = new PersistentStorageService(
       this.app.client,
       storageChannelId,
-      { configStore: this.configStore, queueStore: this.queueStore, stateStore: this.stateStore, analyticsService: this.analyticsService },
+      { configStore: this.configStore, queueStore: this.queueStore, stateStore: this.stateStore, analyticsService: this.analyticsService, leaveStore: this.leaveStore },
       config
     );
 

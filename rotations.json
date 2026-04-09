@@ -1,25 +1,25 @@
 {
   "C09B59HV39Q": {
-    "Retro": [
+    "Sweep": [
       {
         "user": "U09516WPPQS",
         "isSkipped": false,
-        "lastAcceptedDate": null
+        "lastAcceptedDate": "2026-04-06"
+      },
+      {
+        "user": "U095Y3URNET",
+        "isSkipped": false,
+        "lastAcceptedDate": "2026-04-07"
       },
       {
         "user": "USLACKBOT",
         "isSkipped": false,
-        "lastAcceptedDate": null
-      },
-      {
-        "user": "U095Y3URNET",
-        "isSkipped": true,
-        "lastAcceptedDate": null
+        "lastAcceptedDate": "2026-04-08"
       },
       {
         "user": "U09501PF30V",
-        "isSkipped": false,
-        "lastAcceptedDate": "2026-04-09"
+        "isSkipped": true,
+        "lastAcceptedDate": "2026-04-01"
       }
     ]
   }
