@@ -59,7 +59,8 @@ class PersistentStorageService {
         configs: this.stores.configStore.data || {},
         rotations: this.stores.queueStore.data || {},
         activestate: this.stores.stateStore.data || {},
-        analytics: this.stores.analyticsService?.analyticsStore.data || {}
+        analytics: this.stores.analyticsService?.analyticsStore.data || {},
+        leave: this.stores.leaveStore?.data || {}
       },
       metadata: {
         totalChannels: Object.keys(this.stores.configStore.data || {}).length,
@@ -478,6 +479,13 @@ class PersistentStorageService {
       if (dump.data.analytics && this.stores.analyticsService) {
         this.stores.analyticsService.analyticsStore.data = dump.data.analytics;
         console.log('[INFO] Restored analytics store');
+      }
+
+      // Guard for older backups that pre-date the leave feature
+      if (dump.data.leave && this.stores.leaveStore) {
+        this.stores.leaveStore.data = dump.data.leave;
+        this.stores.leaveStore.save();
+        console.log('[INFO] Restored leave store');
       }
 
       this.lastBackupTimestamp = dump.timestamp;

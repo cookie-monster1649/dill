@@ -10,9 +10,9 @@ const { DateTime } = require('luxon');
 const { slackApiCall } = require('../utils/slackHelpers');
 const { buildPickBlocks } = require('../utils/slackHelpers');
 const { getIsoDateTz } = require('../utils/dateHelpers');
-const { peekNextUser } = require('../utils/rotationHelpers');
-const { resetDailySkips } = require('../utils/rotationHelpers');
+const { peekNextUser, handleUserSkip, resetDailySkips } = require('../utils/rotationHelpers');
 const { normalizeRotationName } = require('../utils/rotationUtils');
+const { isUserOnLeave } = require('./leaveHelpers');
 
 // ── Pick Dispatch ─────────────────────────────────────────────────────────────
 
@@ -50,10 +50,38 @@ async function startPick(bot, channel, name) {
     return;
   }
 
-  // ── Post the pick message ──
-  const turn = peekNextUser(bot.queueStore, channel, name, cfg);
-  if (!turn) return; // Rotation has no members
+  // ── Leave-aware auto-skip ─────────────────────────────────────────────────
+  // If the next user is on leave today (in the rotation's timezone), skip them
+  // automatically and move to the next member. Guard against an infinite loop
+  // by capping attempts at the number of rotation members.
+  const pickDateIso = DateTime.now().setZone(cfg.tz).toISODate();
+  const maxAutoSkips = (cfg.members || []).length;
+  let autoSkipCount = 0;
 
+  let turn = peekNextUser(bot.queueStore, channel, name, cfg);
+  while (turn && autoSkipCount < maxAutoSkips) {
+    if (!isUserOnLeave(bot.leaveStore, channel, turn.user, pickDateIso)) break;
+    console.log(`[INFO] Auto-skipping <@${turn.user}> for '${name}' – on leave ${pickDateIso}`);
+    handleUserSkip(bot.queueStore, channel, name, turn.user, cfg);
+    turn = peekNextUser(bot.queueStore, channel, name, cfg);
+    autoSkipCount++;
+  }
+
+  if (!turn) {
+    // All members are on leave – post a notice rather than picking nobody silently
+    console.warn(`[WARN] All members on leave for '${name}' in ${channel} on ${pickDateIso}`);
+    try {
+      await slackApiCall(bot.app.client.chat.postMessage, {
+        channel,
+        text: `:palm_tree: Everyone in the *${name}* rotation is on leave today – no pick this round.`,
+      });
+    } catch (error) {
+      console.error(`[ERROR] Failed to post all-on-leave notice for '${name}':`, error);
+    }
+    return;
+  }
+
+  // ── Post the pick message ──
   const pickDate = DateTime.now().setZone(cfg.tz).toJSDate();
   const blocks = buildPickBlocks(name, turn.user, cfg.tz, pickDate);
 
