@@ -37,7 +37,10 @@ function createProcessLock() {
     fs.writeFileSync(lockFile, pid.toString());
     console.log(`[INFO] Process lock created (PID: ${pid})`);
     
-    // Clean up lock file on exit
+    // Clean up lock file on exit.
+    // process.on('exit') fires for any exit path (normal, signal, or exception),
+    // so we don't need separate SIGINT/SIGTERM handlers here – those are
+    // owned by lifecycle.js which handles graceful shutdown.
     process.on('exit', () => {
       try {
         if (fs.existsSync(lockFile)) {
@@ -47,29 +50,6 @@ function createProcessLock() {
       } catch (e) {
         // Ignore errors during cleanup
       }
-    });
-    
-    // Also clean up on SIGINT and SIGTERM
-    process.on('SIGINT', () => {
-      try {
-        if (fs.existsSync(lockFile)) {
-          fs.unlinkSync(lockFile);
-        }
-      } catch (e) {
-        // Ignore errors during cleanup
-      }
-      process.exit(0);
-    });
-    
-    process.on('SIGTERM', () => {
-      try {
-        if (fs.existsSync(lockFile)) {
-          fs.unlinkSync(lockFile);
-        }
-      } catch (e) {
-        // Ignore errors during cleanup
-      }
-      process.exit(0);
     });
     
   } catch (error) {
@@ -96,4 +76,4 @@ async function main() {
 }
 
 // Start the application
-main(); console.log("[INFO] DillBot is running and logging to console");
+main();

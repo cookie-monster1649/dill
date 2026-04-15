@@ -72,11 +72,16 @@ class DillBot {
   initializeSlackApp() {
     const socketReceiver = setupSocketReceiver(this);
 
+    // Map LOG_LEVEL env var to the Bolt LogLevel enum.
+    // Defaults to INFO – DEBUG logs full HTTP payloads including auth headers,
+    // so it should only be enabled explicitly during local development.
+    const boltLogLevel = LogLevel[config.LOG_LEVEL?.toUpperCase()] ?? LogLevel.INFO;
+
     this.app = new App({
       token: process.env.SLACK_BOT_TOKEN,
       signingSecret: process.env.SLACK_SIGNING_SECRET,
       receiver: socketReceiver,
-      logLevel: LogLevel.DEBUG,
+      logLevel: boltLogLevel,
     });
 
     this.app.error(async (error) => {
