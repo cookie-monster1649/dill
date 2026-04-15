@@ -5,6 +5,7 @@
 
 const http = require('http');
 const { getConnectionStatus } = require('./connection');
+const config = require('../../config');
 
 // ── HTTP Health Server ────────────────────────────────────────────────────────
 
@@ -104,7 +105,7 @@ function setupGracefulShutdown(bot) {
     setTimeout(() => {
       console.error('[ERROR] Shutdown taking too long, forcing exit');
       process.exit(1);
-    }, 10000);
+    }, config.GRACEFUL_SHUTDOWN_TIMEOUT_MS);
     shutdown(signal);
   };
 

@@ -36,7 +36,7 @@ class PersistentStorageService {
     this.lastBackupTime = 0;
     this.lastBackupMessageTs = null; // Store the last backup message timestamp
     this.pendingBackup = false;
-    this.backupThrottleMs = (config.BACKUP_THROTTLE_MS || 60000); // 60s default
+    this.backupThrottleMs = config.BACKUP_THROTTLE_MS;
   }
 
   /**
@@ -176,20 +176,16 @@ class PersistentStorageService {
   }
 
   /**
-   * Creates a hash of the data for integrity checking.
-   * 
+   * Creates a SHA-256 hash of the data for integrity checking.
+   * Returns the first 16 hex chars (64 bits) – enough to catch corruption
+   * without bloating the backup summary.
+   *
    * @param {object} data - The data to hash
-   * @returns {string} Hash string
+   * @returns {string} Hex hash string
    */
   createDataHash(data) {
     const dataString = JSON.stringify(data);
-    let hash = 0;
-    for (let i = 0; i < dataString.length; i++) {
-      const char = dataString.charCodeAt(i);
-      hash = ((hash << 5) - hash) + char;
-      hash = hash & hash; // Convert to 32-bit integer
-    }
-    return Math.abs(hash).toString(16).padStart(8, '0');
+    return crypto.createHash('sha256').update(dataString).digest('hex').slice(0, 16);
   }
 
   /**
@@ -240,8 +236,17 @@ class PersistentStorageService {
         console.warn('[WARN] Failed to compress backup data with brotli:', e.message);
         compressedData = Buffer.from(dumpJson, 'utf8');
       }
+      // Optionally encrypt the compressed bytes before encoding.
+      // When the key is absent the backup is still brotli-compressed but plaintext.
+      let payloadBuffer = compressedData;
+      if (ENCRYPTION_KEY) {
+        const encrypted = encrypt(compressedData.toString('base64'), ENCRYPTION_KEY);
+        payloadBuffer = Buffer.from(encrypted, 'utf8');
+        console.log('[INFO] Backup payload encrypted with AES-256-CBC');
+      }
+
       // Encode as base64 for Slack
-      const b64 = compressedData.toString('base64');
+      const b64 = payloadBuffer.toString('base64');
       // Compose blocks: summary, then compressed backup as code block
       const blocks = [
         { type: "section", text: { type: "mrkdwn", text: `*Dill Bot Database Backup*\n${summary}` } },
@@ -355,19 +360,31 @@ class PersistentStorageService {
         return null;
       }
       const b64 = b64Match[1].trim();
+
+      // Decode from base64, then optionally decrypt, then brotli-decompress.
+      // The key must match whatever was set when the backup was written.
+      let payloadBuffer = Buffer.from(b64, 'base64');
+      if (ENCRYPTION_KEY) {
+        try {
+          const decryptedB64 = decrypt(payloadBuffer.toString('utf8'), ENCRYPTION_KEY);
+          payloadBuffer = Buffer.from(decryptedB64, 'base64');
+          console.log('[INFO] Backup payload decrypted successfully');
+        } catch (e) {
+          console.error('[ERROR] Failed to decrypt backup data – wrong key or unencrypted backup?', e.message);
+          return null;
+        }
+      }
+
       // Decompress with brotli
       let decompressedJson;
       try {
-        const decompressedBuf = zlib.brotliDecompressSync(Buffer.from(b64, 'base64'));
+        const decompressedBuf = zlib.brotliDecompressSync(payloadBuffer);
         decompressedJson = decompressedBuf.toString('utf8');
         console.log(`[INFO] Decompressed backup JSON to ${decompressedJson.length} bytes`);
       } catch (e) {
         console.error('[ERROR] Failed to decompress backup data with brotli:', e.message);
         return null;
       }
-      // Diagnostics before parsing
-      console.log(`[INFO] Decompressed backup data length: ${decompressedJson.length}`);
-      console.log(`[INFO] Decompressed backup data (first 200 chars): ${decompressedJson.slice(0, 200)}`);
       if (!decompressedJson.trim() || decompressedJson[0] !== '{' || decompressedJson[decompressedJson.length - 1] !== '}') {
         console.warn('[WARN] Decompressed backup data appears incomplete or corrupted. It does not start/end with curly braces.');
       }
