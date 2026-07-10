@@ -33,10 +33,6 @@ class PersistentStorageService {
     this.stores = stores;
     this.config = config;
     this.lastBackupTimestamp = null;
-    this.lastBackupTime = 0;
-    this.lastBackupMessageTs = null; // Store the last backup message timestamp
-    this.pendingBackup = false;
-    this.backupThrottleMs = config.BACKUP_THROTTLE_MS;
   }
 
   /**
@@ -46,6 +42,7 @@ class PersistentStorageService {
    */
   createDatabaseDump() {
     const timestamp = new Date().toISOString();
+    const rotations = this.stores.queueStore.data || {};
     const dump = {
       version: '1.0',
       timestamp: timestamp,
@@ -57,7 +54,7 @@ class PersistentStorageService {
       },
       data: {
         configs: this.stores.configStore.data || {},
-        rotations: this.stores.queueStore.data || {},
+        rotations: rotations,
         activestate: this.stores.stateStore.data || {},
         analytics: this.stores.analyticsService?.analyticsStore.data || {},
         leave: this.stores.leaveStore?.data || {}
@@ -189,40 +186,10 @@ class PersistentStorageService {
   }
 
   /**
-   * Splits a string into chunks of specified size.
-   * @param {string} str - The string to split
-   * @param {number} size - The size of each chunk
-   * @returns {Array<string>} Array of string chunks
-   */
-  splitJsonForSlack(str, size = 2900) {
-    const chunks = [];
-    for (let i = 0; i < str.length; i += size) {
-      chunks.push(str.slice(i, i + size));
-    }
-    return chunks;
-  }
-
-  /**
    * Backs up the database by posting a message to a Slack channel.
    * Only one backup message is kept in the channel at any time.
    */
   async backupToSlackChannel() {
-    const now = Date.now();
-    if (now - this.lastBackupTime < this.backupThrottleMs) {
-      if (!this.pendingBackup) {
-        this.pendingBackup = true;
-        const waitMs = this.backupThrottleMs - (now - this.lastBackupTime);
-        console.log(`[INFO] Backup throttled. Will run in ${Math.ceil(waitMs/1000)}s.`);
-        setTimeout(async () => {
-          this.pendingBackup = false;
-          await this.backupToSlackChannel();
-        }, waitMs);
-      } else {
-        console.log('[INFO] Backup already scheduled, skipping duplicate request.');
-      }
-      return;
-    }
-    this.lastBackupTime = now;
     try {
       const dump = this.createDatabaseDump();
       const dumpJson = JSON.stringify(dump, null, 2);
@@ -247,11 +214,29 @@ class PersistentStorageService {
 
       // Encode as base64 for Slack
       const b64 = payloadBuffer.toString('base64');
-      // Compose blocks: summary, then compressed backup as code block
+
+      // Slack has a 3001 character limit per text block. Split the base64 data
+      // across multiple blocks to stay within limits (each chunk gets wrapped in ```)
+      const chunkSize = 2900;
+      const chunks = [];
+      for (let i = 0; i < b64.length; i += chunkSize) {
+        chunks.push(b64.slice(i, i + chunkSize));
+      }
+
+      // Compose blocks: summary, then compressed backup split across chunks
       const blocks = [
-        { type: "section", text: { type: "mrkdwn", text: `*Dill Bot Database Backup*\n${summary}` } },
-        { type: "section", text: { type: "mrkdwn", text: '```' + b64 + '```' } }
+        { type: "section", text: { type: "mrkdwn", text: `*Dill Bot Database Backup*\n${summary}` } }
       ];
+
+      // Add data chunks, each wrapped in a code block
+      // Each chunk wrapped in backticks, no header prefix – detection logic relies
+      // on blocks[1] starting with ``` to identify backup messages.
+      chunks.forEach((chunk) => {
+        blocks.push({
+          type: "section",
+          text: { type: "mrkdwn", text: '```' + chunk + '```' }
+        });
+      });
 
       // Always find the most recent backup message in the channel
       let backupMsgTs = null;
@@ -329,7 +314,9 @@ class PersistentStorageService {
         console.log('[INFO] No previous database backups found in Slack channel');
         return null;
       }
-      // Find the most recent backup message with the expected format
+      // Find the most recent backup message with the expected format.
+      // conversations.history returns messages in reverse chronological order (newest first),
+      // so the first match is the most recent.
       let found = null;
       for (const msg of result.messages) {
         if (!msg.blocks || msg.blocks.length < 2) continue;
@@ -346,20 +333,31 @@ class PersistentStorageService {
           secondBlock.text.text.startsWith('```')
         ) {
           found = msg;
-          break;
+          break; // First match is the most recent
         }
       }
       if (!found) {
         console.log('[INFO] No valid database backup found in Slack channel');
         return null;
       }
-      // Extract the base64 code block from the second block
-      const b64Match = found.blocks[1].text.text.match(/```([\s\S]+?)```/);
-      if (!b64Match) {
+
+      // Extract base64 data from all blocks within this single backup message.
+      // Blocks are part of one message, so they're already consecutive.
+      let b64 = '';
+      for (let i = 1; i < found.blocks.length; i++) {
+        const block = found.blocks[i];
+        if (block.text && block.text.text) {
+          const match = block.text.text.match(/```([\s\S]+?)```/);
+          if (match) {
+            b64 += match[1].trim();
+          }
+        }
+      }
+
+      if (!b64) {
         console.warn('[WARN] Could not extract base64 data from backup message');
         return null;
       }
-      const b64 = b64Match[1].trim();
 
       // Decode from base64, then optionally decrypt, then brotli-decompress.
       // The key must match whatever was set when the backup was written.
@@ -418,37 +416,6 @@ class PersistentStorageService {
 
 
   /**
-   * Extracts backup information from a compact backup message.
-   * 
-   * @param {object} message - The Slack message object
-   * @returns {object|null} The backup info or null
-   */
-  extractBackupInfo(message) {
-    if (!message.blocks) return null;
-    
-    for (const block of message.blocks) {
-      if (block.type === 'section' && block.text && block.text.text) {
-        const text = block.text.text;
-        
-        // Extract timestamp from the text
-        const timestampMatch = text.match(/Timestamp: (.+)/);
-        const hashMatch = text.match(/Hash: `([a-f0-9]+)`/);
-        
-        if (timestampMatch && hashMatch) {
-          return {
-            timestamp: timestampMatch[1],
-            dataHash: hashMatch[1],
-            type: 'compact',
-            message: text
-          };
-        }
-      }
-    }
-    
-    return null;
-  }
-
-  /**
    * Restores the database from a backup dump.
    * 
    * @param {object} dump - The database dump object
@@ -495,6 +462,7 @@ class PersistentStorageService {
 
       if (dump.data.analytics && this.stores.analyticsService) {
         this.stores.analyticsService.analyticsStore.data = dump.data.analytics;
+        this.stores.analyticsService.analyticsStore.save();
         console.log('[INFO] Restored analytics store');
       }
 

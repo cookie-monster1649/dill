@@ -137,7 +137,7 @@ function buildPickBlocks(rotationName, userId, tz, pickDate = new Date()) {
  * @param {Array} timezoneOptions - Available timezone options
  * @returns {object} Slack modal view configuration
  */
-function buildNewRotationView(channel, preName = '', existingConfig = null, timezoneOptions = []) {
+function buildNewRotationView(channel, preName = '', existingConfig = null, timezoneOptions = [], schedule = null) {
   const members = (existingConfig || {}).members || [];
   
   const dayOptions = [
@@ -248,9 +248,9 @@ function buildNewRotationView(channel, preName = '', existingConfig = null, time
       },
       
       // Timezone selection
-      { 
-        type: 'input', 
-        block_id: 'schedule_tz', 
+      {
+        type: 'input',
+        block_id: 'schedule_tz',
         label: { type: 'plain_text', text: 'In (Timezone)' },
         element: {
           type: 'static_select',
@@ -258,12 +258,93 @@ function buildNewRotationView(channel, preName = '', existingConfig = null, time
           placeholder: { type: 'plain_text', text: 'Select a timezone' },
           ...(initialTimezoneOption && { initial_option: initialTimezoneOption }),
           options: timezoneOptions
-        } 
+        }
       },
 
+      // Last accepted dates — only shown when editing an existing rotation.
+      // Each member gets a mrkdwn section (renders the @mention) paired with an
+      // input block (datepicker value is captured on submit).
+      ...(preName && schedule && members.length > 0 ? [
+        { type: 'divider' },
+        { type: 'header', text: { type: 'plain_text', text: 'Last Accepted Dates' } },
+        {
+          type: 'context',
+          elements: [{ type: 'mrkdwn', text: '_Adjust when each member last accepted a pick. Affects the rotation order._' }],
+        },
+        ...members.flatMap((memberId, index) => {
+          const entry = schedule.find(s => s.user === memberId);
+          const currentDate = entry?.lastAcceptedDate || null;
+          return [
+            { type: 'section', text: { type: 'mrkdwn', text: `<@${memberId}>` } },
+            {
+              type: 'input',
+              block_id: `lastdate_${index}`,
+              optional: true,
+              label: { type: 'plain_text', text: 'Last' },
+              element: {
+                type: 'datepicker',
+                action_id: `lastdate_${memberId}`,
+                placeholder: { type: 'plain_text', text: 'Never accepted' },
+                ...(currentDate && { initial_date: currentDate }),
+              },
+            },
+          ];
+        }),
+      ] : []),
 
-      
-
+      // Danger Zone — only shown when editing an existing rotation
+      ...(preName ? [
+        { type: 'divider' },
+        { type: 'header', text: { type: 'plain_text', text: 'Danger Zone' } },
+        {
+          type: 'context',
+          elements: [{ type: 'mrkdwn', text: '_These actions are permanent and cannot be undone._' }],
+        },
+        {
+          type: 'actions',
+          elements: [
+            {
+              type: 'button',
+              style: 'danger',
+              action_id: 'danger_delete',
+              text: { type: 'plain_text', text: 'Delete Rotation' },
+              confirm: {
+                title: { type: 'plain_text', text: 'Delete rotation?' },
+                text: { type: 'mrkdwn', text: `Are you sure you want to delete *${preName}*? This cannot be undone.` },
+                confirm: { type: 'plain_text', text: 'Delete' },
+                deny: { type: 'plain_text', text: 'Cancel' },
+                style: 'danger',
+              },
+            },
+            {
+              type: 'button',
+              style: 'danger',
+              action_id: 'danger_force_pick',
+              text: { type: 'plain_text', text: 'Force Pick Today' },
+              confirm: {
+                title: { type: 'plain_text', text: 'Force pick today?' },
+                text: { type: 'mrkdwn', text: `This will immediately trigger a pick for *${preName}*, regardless of its schedule.` },
+                confirm: { type: 'plain_text', text: 'Force Pick' },
+                deny: { type: 'plain_text', text: 'Cancel' },
+                style: 'danger',
+              },
+            },
+            {
+              type: 'button',
+              style: 'danger',
+              action_id: 'danger_reset',
+              text: { type: 'plain_text', text: 'Reset All History' },
+              confirm: {
+                title: { type: 'plain_text', text: 'Reset all history?' },
+                text: { type: 'mrkdwn', text: `This will clear all accepted dates and randomise the queue for *${preName}*. This cannot be undone.` },
+                confirm: { type: 'plain_text', text: 'Reset' },
+                deny: { type: 'plain_text', text: 'Cancel' },
+                style: 'danger',
+              },
+            },
+          ],
+        },
+      ] : []),
     ]
   };
 }

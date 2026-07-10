@@ -1,256 +1,296 @@
-🥒 Dill Bot
-===============
-Pickle is dead. Turnip was on the horizon. But Dill is here, fresh, aromatic and entirely separate from the veggies. No dev knowledge and entirely bug ridden (probably) this vibe coding experiment is an attempt to fill the void Pickle left in our world. 
+# 🥒 Dill Bot
 
-Dill Bot is a Slack application designed to manage rotations, and other scheduled team tasks with ease. It provides a simple, interactive interface within Slack to create, manage, and automate user queues per channel.
+Dill is a Slack bot for managing team rotations and scheduled task queues. It provides a simple, interactive interface within Slack to create, manage, and automate fair user distribution across any channel – no engineering knowledge required.
 
-Please excuse the AI's sense of note taking. It doesn't fully understand what it means to be human, nor how not to take "write comments that can be understood by a junior engineer" (ie, me) too literally.  
+Whether you're running on-call rotations, meeting facilitators, or any recurring team responsibility, Dill keeps things fair and hands-off.
+
+> **GenAI project** – Dill was built with generative AI tooling and has been validated and in active use by a team for over a year.
+
+---
 
 ## Features
 
-### Definitions
+### Rotations
 
--    Rotation: The highest level structure responsible for organizing tasks and automating member allocation. It has a unique name and contains configurations like schedule frequency, days, time, timezone, and member list.
+- **Create, edit and delete rotations** – manage multiple independent rotations within any Slack channel
+- **Fair distribution** – the queue is ordered by date of last accepted pick, with the least recently active member always at the front
+- **Flexible scheduling** – weekly, fortnightly or monthly, on any day(s) of the week, at any 30-minute interval, in any timezone (UTC-12 to UTC+14)
+- **Accept or skip** – each pick posts a message with Accept/Skip buttons; skipped members move to the back of the queue until the next day
+- **In-place message updates** – accepted picks update the original message rather than posting a new one, keeping channels tidy
+- **Silent skips** – when someone skips, the next person is picked silently; a record of skips is logged in the thread
 
--   Member: A user added to a rotation, eligible to be randomly selected for tasks. Members can be managed, added, or removed from the rotation.
+### Leave management
 
--   Queue: A single ordered list of rotation members. The queue is ordered by date of last accepted pick, with least recently accepted users at the front, ensuring fair distribution of tasks.
+- **Mark members as on leave** – remove a member from upcoming picks without removing them from the rotation
+- **Automatic reinstatement** – members return to the queue automatically when leave ends
 
--   Pick: When a rotation's schedule triggers, a pick is made – a specific member is selected for a particular day. The pick is taken from the front of the queue.
+### Scheduling
 
--   Skip: When a user skips a pick, they are moved to the end of the queue until the next day, when skip status is reset.
+- **Rotation settings** – manually set a member's last accepted date to reorder the queue (useful for bootstrapping a new rotation fairly)
+- **Daily skip reset** – skip status is automatically cleared each day at 00:01 UTC
+- **Fortnightly and monthly** – supports every-2-week and every-4-week frequencies, not just weekly
 
+### Persistent storage
 
+- **Slack-channel backup** – back up all rotation data to a private Slack channel; the bot restores from this backup on startup
+- **Local JSON fallback** – data is also written to local JSON files for fast reads and startup
 
-```
-Rotation
-│
-├─ Schedule (frequency, days, trigger time, timezone)
-│
-├─ Members (list of users)
-│
-└─ Queue (ordered list, last accepted user first)
-   ├─ Pick 1 (member, skip status)
-   ├─ Pick 2 (member, skip status)
-   └─...
-```
+### UI
 
-### Core Functionality
+- **Central management modal** – `/dill` opens a modal listing all rotations with upcoming pick previews
+- **Live updates** – saving a rotation immediately refreshes the modal
+- **Easy navigation** – Save only appears when there is something to save; otherwise modals show Close
 
--   Create, Edit, and Delete Rotations: Easily manage multiple, independent rotations within any Slack channel for managing on-call rotations, dividing project tasks, organizing meeting facilitators or more.
-    
--   Fair Distribution Strategy: All rotations automatically follow a fair distribution system where the queue is ordered by date of last accepted pick, with least recently accepted users at the front, ensuring everyone gets equal opportunities.
+---
 
--   Flexible operation: When the rotation picks a member triggered based on the schedule, a post is created which informs the rotation name, the date of the rotation, the member picked, and options to Accept, or Skip are present on the post. 
-    
--   Automatic Queue Management: Each rotation maintains a single ordered list of members. When a pick is accepted, that member is moved to the front of the queue. When a pick is skipped, that member is moved to the end of the queue until the next day.
+## Slash commands
 
--   Persistent Storage: Your rotation configurations and user queues are saved locally in `configs.json` and `rotations.json`, so they persist even if the bot restarts.
+| Command | Description |
+|---------|-------------|
+| `/dill` | Opens the main management modal |
+| `/dill help` | Shows all available commands (private, ephemeral) |
+| `/dill status` | Shows bot uptime, memory and active job counts |
+| `/dill pick [name]` | Manually triggers a pick for a rotation |
+| `/dill reset [name]` | Randomises a rotation's queue |
+| `/dill restore-backup` | Restores data from the most recent Slack backup |
+| `/dill delete-backup` | Deletes all backup messages from the backup channel |
+| `/dill kill-kill-kill confirm` | Wipes all data and backups – irreversible |
 
--   Graceful handling of changes: As teams should be flexible, this system can gracefully manage when users are added or removed from the member list. This also applies to changes to the trigger date/time and more. 
+---
 
+## Requirements
 
-### Slash Commands
+- Node.js v20.14.0 or higher (or Docker)
+- A Slack workspace where you can install apps
+- A way to host the bot 24/7 (see [Hosting](#hosting))
 
-The bot is controlled through a primary slash command, `/dill`, with several sub-commands:
+---
 
--   `/dill`: Opens the main interactive modal to view and manage all rotations in the current channel.
-    
--   `/dill pick [rotation-name]`: Manually triggers a pick from the specified rotation.
-    
--   `/dill reset [rotation-name]`: Instantly resets and randomizes the order of a rotation's queue.
+## Setup
 
- 
-    
--   `/dill help`: Displays a private brief, ephemeral help message.
+### 1. Create your Slack app
 
--   `/dill restore-backup`: Restores all Dill data from the most recent backup in the configured Slack backup channel. Only available if persistent storage is enabled. Notifies the user of success or failure.
+Go to [api.slack.com/apps](https://api.slack.com/apps) and create a new app **from scratch**.
 
--   `/dill delete-backup`: Deletes all Dill backup messages from the configured Slack backup channel. Shows a confirmation modal before deleting. Only available if persistent storage is enabled. Use with caution—this action cannot be undone.
+**Enable Socket Mode** under *Settings → Socket Mode*. Generate an App-Level Token with the `connections:write` scope – this becomes your `SLACK_APP_TOKEN`.
 
--   `/dill kill-kill-kill`: *Danger zone!* Instantly wipes all Dill data and backups, resetting the bot to a clean slate. This command:
-    - Overwrites all persistent data files (`configs.json`, `rotations.json`, `activestate.json`, `analytics.json`) with `{}` (empty JSON object), but does not delete them.
-    - Clears all in-memory state.
-    - Deletes all Dill backup messages from the configured Slack backup channel (if enabled).
-    - Requires confirmation: run `/dill kill-kill-kill confirm` to proceed.
-    - The bot remains fully operational and ready for new data after this reset.
+**Add a slash command** under *Features → Slash Commands*:
+- Command: `/dill`
+- Description: Manage team rotations
+- Usage hint: `[help | pick | reset | status | ...]`
 
-**Manual Reset:**
-If you ever need to manually reset Dill, simply overwrite the following files with `{}`:
-  - `configs.json`
-  - `rotations.json`
-  - `activestate.json`
-  - `analytics.json`
-This will clear all data and allow the system to start fresh.
+**Add OAuth scopes** under *Features → OAuth & Permissions → Bot Token Scopes*:
 
-### Interactive UI & Workflow
+| Scope | Purpose |
+|-------|---------|
+| `chat:write` | Post and update rotation messages |
+| `chat:delete` | Remove old backup messages |
+| `commands` | Register the `/dill` slash command |
+| `users:read` | Resolve member display names |
+| `channels:read` | Read public channel info |
+| `groups:read` | Read private channel info |
+| `channels:history` | Read backup channel history |
+| `groups:history` | Read backup channel history (private channels) |
+| `channels:join` | Join public channels when a pick is triggered |
 
--   Central Management Modal: The `/dill` command opens a user-friendly modal that lists all existing rotations and shows a preview of the next few upcoming picks for each (by default). Optionally you can set per rotation to show more picks in the queue.
-    
--   Live UI Updates: When you save changes to a rotation, the main list automatically refreshes to show the latest state. This also applies when a user is skipped from within the Central Management Modal. 
-    
--   In-Place Message Updates: To reduce channel noise, the bot's messages update in-place. A prompt to a user transforms into a confirmation message upon acceptance, creating a single, clean record of the hand-off.
-    
--   Silent Operations: When a user skips, the bot silently moves to the next person in the queue without posting extra messages to the channel, keeping channels tidy. When a skip occurs, a record of skips for a given day's pick will be logged within the thread of the post.
+**Install the app** to your workspace under *Settings → Install App*. Copy the **Bot Token** (`xoxb-…`) – this becomes your `SLACK_BOT_TOKEN`.
 
--   Slack first: This app is designed to be a Slack first bot and takes advantage of Slack software to build the most intuitive and easy to use bot possible. 
+Copy the **Signing Secret** from *Settings → Basic Information* – this becomes your `SLACK_SIGNING_SECRET`.
 
--   Easy navigation: Buttons are clear and distinct from one another in purpose. For instance, a Save button will only exist if there's something to save, otherwise all modals will have a 'Close' button. 
+### 2. Clone and install
 
-
-
-### Scheduling & Automation
-
--   Advanced Scheduling Frequency: Configure rotations to run on a `Weekly`, `Fortnightly` (every 2 weeks), or `Monthly` (every 4 weeks) basis.
-
--   Fair Distribution: The system ensures fair distribution by ordering the queue by date of last accepted pick, with least recently accepted users at the front. This means everyone gets equal opportunities over time.
-
--   Flexible Day & Time Selection: Set schedules to run on specific days of the week at a specific time (30 minute intervals).
-    
--   Global Timezones: Set the schedule for any timezone using a simple UTC offset dropdown (from `UTC-12:00` to `UTC+14:00`).
-    
-
-    
- 
-
--   Central Skip function: For scheduling ahead of time, the 'Skip' function can be manually triggered for any pick from within the Central Management Modal, putting them to the end of the queue until the next day.
-
--   Daily Reset: Skip status is automatically reset each day at 00:01 UTC, ensuring that skipped users get another chance the next day. 
-    
-
-## Setup and Installation
-
-Follow these steps to get the dill Bot running in your Slack workspace.
-
-#### 1\. Prerequisites
-
--   [Node.js](https://nodejs.org/) (v20.14.0 or higher)
-    
--   A Slack App with Socket Mode enabled and the required permissions/scopes.
-    
--   A way of hosting on the 24/7 provider of your choosing.
-
-#### 2\. Clone the Repository
-
-Bash
-
-```
-git clone <your-repository-url>
-cd <project-directory>
-```
-
-#### 3\. Install Dependencies
-
-Bash
-
-```
+```bash
+git clone https://github.com/cookie-monster1649/dill.git
+cd dill
 npm install
 ```
 
-#### 4\. Configure Environment Variables
+### 3. Configure environment variables
 
-Create a file named `.env` in the root of your project directory. This file will store the necessary tokens for your Slack app.
-```
-# xoxb-… bot token
-SLACK_BOT_TOKEN=
+Copy the example file and fill in your values:
 
-# xapp-… app-level token (for Socket Mode)
-SLACK_APP_TOKEN=
-
-# your Signing Secret from Slack App settings
-SLACK_SIGNING_SECRET=
+```bash
+cp .env.example .env
 ```
 
-#### 5\. Run the Bot
+```env
+# Required
+SLACK_BOT_TOKEN=xoxb-your-bot-token
+SLACK_APP_TOKEN=xapp-your-app-token
+SLACK_SIGNING_SECRET=your-signing-secret
 
-Start the application with the following command:
+# Optional – enables Slack-channel backup (recommended)
+DILL_STORAGE_CHANNEL_ID=C1234567890
 
-Bash
+# Optional – AES-256 encryption key for backups (64 hex chars)
+DILL_BACKUP_ENCRYPTION_KEY=
 
+# Optional
+NODE_ENV=production
+LOG_LEVEL=INFO
+PORT=3000
 ```
+
+See [Persistent Storage](#persistent-storage) for details on `DILL_STORAGE_CHANNEL_ID`.
+
+### 4. Run the bot
+
+```bash
 npm start
 ```
 
-If successful, you will see the message "⚡️ Dill Bot is running!" in your console. You can now invite the bot to a channel in Slack and start using the `/dill` command.
+You should see `⚡️ Dill Bot is running!` in the console.
 
-#### 6\. Add the Bot
-Private channels: 
-- Invite the bot to a channel (`/invite @dillbot`) so you can start using the `/dill` command.
+**Add the bot to a channel:**
+- Public channels: run `/dill` – the bot joins automatically
+- Private channels: run `/invite @dillbot` first, then `/dill`
 
-Public channels: 
-- Simply run the `/dill` command to get started.
+---
 
-## Persistent Storage with Slack Channel
+## Hosting
 
-This bot uses a Slack channel for persistent backups. Only one backup message is kept in the channel at any time.
+Dill requires a persistent process that stays online 24/7. It uses Slack's Socket Mode, so no public inbound URL is needed.
 
-- **Set up a private channel in your workspace for backups.**
-- **Get the Channel ID** (starts with 'C').
-- **Set the environment variable `DILL_STORAGE_CHANNEL_ID` to your channel ID.**
-- **Grant your bot the `chat:write`, `chat:delete`, and `channels:history` permissions** in your Slack app configuration.
-- Each backup will update or replace the previous backup message, so the channel is never cluttered.
+### Docker (recommended)
 
-**Note:** The channel will only ever contain the most recent backup message.
+A pre-built image is published to the GitHub Container Registry on every release.
 
-## Timezone Handling
+**Run with Docker:**
 
-**Important:** Timezone must always be used when calculating rotations, including all date math, day-of-week checks, and pick scheduling. All rotation logic and helpers should use the rotation's configured timezone for robust and correct scheduling.
-
-## 🏗️ Code Architecture
-
-This bot has been refactored into a modular architecture for better maintainability and readability. For detailed information about the code structure and how to work with it, see [README_MODULAR.md](README_MODULAR.md).
-
-### Quick Overview
-- **Entry Point**: `src/index.js` - Simple startup file
-- **Main App**: `src/app.js` - Application orchestrator
-- **Services**: `src/services/` - Business logic (analytics, scheduling)
-- **Utils**: `src/utils/` - Helper functions (dates, rotations, Slack API)
-- **Stores**: `src/stores/` - Data persistence layer
-- **Handlers**: `src/handlers/` - Slack interaction responses
-
-This modular structure makes the code much more approachable for junior engineers while maintaining all original functionality. 
-
-## 🔧 Troubleshooting
-
-### Connection Issues
-
-If you encounter WebSocket connection errors like `Unhandled event 'server explicit disconnect' in state 'connecting'`, the bot now includes improved error handling and automatic retry logic.
-
-**Common causes:**
-- Network connectivity issues
-- Slack service temporary outages
-- Firewall or proxy blocking WebSocket connections
-- Invalid or expired Slack tokens
-
-**Solutions:**
-1. **Check your environment variables** - Ensure `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_SIGNING_SECRET` are correctly set
-2. **Verify Slack app configuration** - Make sure Socket Mode is enabled in your Slack app settings
-3. **Check network connectivity** - Ensure your server can reach Slack's WebSocket endpoints
-4. **Monitor logs** - The bot now includes detailed connection logging and health checks
-
-**Testing connection:**
 ```bash
-# Run the connection test script
-node test-connection.js
+docker run -d \
+  --name dill-bot \
+  --restart unless-stopped \
+  -e SLACK_BOT_TOKEN=xoxb-... \
+  -e SLACK_APP_TOKEN=xapp-... \
+  -e SLACK_SIGNING_SECRET=... \
+  -e DILL_STORAGE_CHANNEL_ID=C... \
+  -e NODE_ENV=production \
+  ghcr.io/cookie-monster1649/dill:latest
 ```
 
-**Health check endpoint:**
-```bash
-# Check bot health (if running on port 3000)
-curl http://localhost:3000/health
+**Run with Docker Compose:**
+
+```yaml
+services:
+  dill-bot:
+    image: ghcr.io/cookie-monster1649/dill:latest
+    restart: unless-stopped
+    environment:
+      SLACK_BOT_TOKEN: xoxb-...
+      SLACK_APP_TOKEN: xapp-...
+      SLACK_SIGNING_SECRET: ...
+      DILL_STORAGE_CHANNEL_ID: C...
+      NODE_ENV: production
 ```
 
-### Bot Not Responding
+**Build from source:**
 
-If the bot stops responding to commands:
+```bash
+docker build -t dill-bot .
+docker run -d --name dill-bot --restart unless-stopped --env-file .env dill-bot
+```
 
-1. **Check the logs** for any error messages
-2. **Verify the bot is still running** - Look for the "⚡️ Dill Bot is running!" message
-3. **Check connection status** - The health endpoint will show if the Slack connection is active
-4. **Restart the bot** - The improved error handling should prevent crashes, but a restart may be needed for network issues
+> **Note on data persistence with Docker:** By default, local JSON files are written inside the container and lost on restart. Use `DILL_STORAGE_CHANNEL_ID` (Slack-channel backup) for persistence without volume mounts – the bot restores from Slack on every startup.
 
-### Performance Issues
+### Railway
 
-- **Memory usage** - The bot logs memory usage and will warn if it gets too high
-- **Rate limiting** - Built-in rate limiting prevents API abuse
-- **Analytics cleanup** - Old analytics data is automatically cleaned up daily 
+1. Fork this repo to your own GitHub account
+2. Create a new project at [railway.app](https://railway.app) and connect your fork
+3. Add environment variables in the Railway dashboard
+4. Railway deploys automatically on every push to `main`
+
+Railway's free tier has sleep behaviour – upgrade to a paid plan for always-on operation.
+
+### Fly.io
+
+```bash
+fly launch          # creates fly.toml
+fly secrets set \
+  SLACK_BOT_TOKEN=xoxb-... \
+  SLACK_APP_TOKEN=xapp-... \
+  SLACK_SIGNING_SECRET=... \
+  DILL_STORAGE_CHANNEL_ID=C...
+fly deploy
+```
+
+Fly's smallest machine (`shared-cpu-1x`, 256MB RAM) is sufficient. Set `min_machines_running = 1` in `fly.toml` to prevent sleeping.
+
+### Heroku
+
+```bash
+heroku create your-dill-bot
+heroku config:set \
+  SLACK_BOT_TOKEN=xoxb-... \
+  SLACK_APP_TOKEN=xapp-... \
+  SLACK_SIGNING_SECRET=... \
+  DILL_STORAGE_CHANNEL_ID=C... \
+  NODE_ENV=production
+git push heroku main
+heroku ps:scale web=1
+```
+
+Heroku's Eco dynos sleep after 30 minutes of inactivity. Use a Basic dyno or higher for always-on operation.
+
+---
+
+## Persistent storage
+
+Dill can back up all rotation data to a private Slack channel. On startup the bot restores from the most recent backup, so data survives restarts and redeployments.
+
+**Setup:**
+
+1. Create a private Slack channel (e.g. `#dill-storage`) and invite your bot to it
+2. Get the channel ID – right-click the channel name → *Copy link*, then extract the `C…` segment from the URL
+3. Add it to your environment: `DILL_STORAGE_CHANNEL_ID=C1234567890`
+
+**How it works:**
+
+- One backup message is kept in the channel at all times (previous messages are deleted on each write)
+- Backups are triggered automatically after any data change
+- Large backups are split into multiple messages and automatically reassembled on restore
+- Optionally set `DILL_BACKUP_ENCRYPTION_KEY` (64 hex characters) to encrypt backups with AES-256 before posting
+
+---
+
+## Rotation settings
+
+For each rotation, a ⚙️ settings button lets you manually set each member's **last accepted date** (`YYYY-MM-DD`). This controls queue order and is useful for:
+
+- Bootstrapping a fair starting order for a new rotation
+- Correcting order after members are added or removed
+- Re-balancing after extended absences
+
+Members with no date set appear at the front of the queue (they go first).
+
+---
+
+## Architecture
+
+```
+src/
+├── index.js              # Entry point – starts the app
+├── app.js                # Orchestrator – wires up Slack handlers and services
+├── bot/                  # Slack lifecycle and modal building
+├── commands/             # Slash command handlers
+├── handlers/             # Slack action (button/modal) handlers
+├── services/             # Business logic – scheduling, analytics, storage
+├── stores/               # Data layer – JSON file persistence
+└── utils/                # Helpers – dates, rotations, Slack API wrappers
+config.js                 # All tunable constants
+```
+
+Data is stored in JSON files (`configs.json`, `rotations.json`, `activestate.json`, `analytics.json`, `leave.json`) in the project root. These are created automatically on first run and excluded from version control.
+
+---
+
+## Contributing
+
+Pull requests are welcome. For significant changes, open an issue first to discuss what you'd like to change.
+
+```bash
+npm run dev    # Start with auto-restart on file changes
+npm test       # Run the test suite
+```
+
+Log verbosity can be increased with `LOG_LEVEL=DEBUG` in your `.env`.
