@@ -17,6 +17,7 @@ const { hasSpeakingOrder } = require('../utils/speakingOrderHelpers');
 const { recordSpeakingOrderPick, postSpeakingOrder } = require('./speakingOrderLifecycle');
 const { weekInterval, legacyAnchorWeek } = require('../utils/pickSchedule');
 const { refileMisdatedAccepts } = require('../utils/acceptRepair');
+const { recordPickPosted, sendPickReminder } = require('./pickReminder');
 
 // ── Pick Dispatch ─────────────────────────────────────────────────────────────
 
@@ -97,11 +98,13 @@ async function startPick(bot, channel, name) {
   }
 
   try {
-    await slackApiCall(bot.app.client.chat.postMessage, {
+    const posted = await slackApiCall(bot.app.client.chat.postMessage, {
       channel,
       text: `A new rotation pick for ${name}`,
       blocks,
     });
+    // Lets the optional not-accepted reminder find this message later
+    if (posted?.ts) recordPickPosted(bot, channel, name, posted.ts, pickDateIso);
     // Starts the cycle so the speaking order posts on the following list day
     if (hasSpeakingOrder(cfg)) recordSpeakingOrderPick(bot, channel, name, pickDateIso);
   } catch (error) {
@@ -138,7 +141,8 @@ function scheduleAll(bot) {
           cfg,
           (ch, n) => startPick(bot, ch, n),
           (ch, n, config) => performRotationDailyReset(bot, ch, n, config),
-          (ch, n) => postSpeakingOrder(bot, ch, n)
+          (ch, n) => postSpeakingOrder(bot, ch, n),
+          (ch, n) => sendPickReminder(bot, ch, n)
         );
       }
     }
