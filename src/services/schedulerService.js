@@ -66,8 +66,9 @@ class SchedulerService {
    * @param {Function} onPickCallback - Function to call when pick should be triggered
    * @param {Function} onDailyResetCallback - Function to call for daily reset in this rotation's timezone
    * @param {Function} [onSpeakingOrderCallback] - Posts the speaking-order list on config.speakingOrderDay, if enabled
+   * @param {Function} [onReminderCallback] - Nudges an unaccepted pick at config.reminderTime, if enabled
    */
-  scheduleJob(channel, name, config, onPickCallback, onDailyResetCallback, onSpeakingOrderCallback) {
+  scheduleJob(channel, name, config, onPickCallback, onDailyResetCallback, onSpeakingOrderCallback, onReminderCallback) {
     const jobKey = `${channel}:${name}`;
     
     // Stop existing job if it exists
@@ -79,6 +80,7 @@ class SchedulerService {
     let pickJob = null;
     let dailyResetJob = null;
     let speakingOrderJob = null;
+    let reminderJob = null;
     
     // Only schedule if we have the required configuration
     if (config.days?.length > 0 && config.time && config.tz) {
@@ -128,11 +130,27 @@ class SchedulerService {
           `Speaking order job for ${name}`
         );
       }
+
+      // ── Not-accepted reminder job ──
+      // Same days as the pick, at the reminder time. Gated by isPickDay so
+      // off-weeks of fortnightly/monthly rotations stay quiet; the callback
+      // itself checks whether today's pick is still open.
+      if (config.reminderEnabled && config.reminderTime && onReminderCallback) {
+        const [remHour, remMinute] = config.reminderTime.split(':');
+        reminderJob = this.createCronJob(
+          `${remMinute} ${remHour} * * ${days}`,
+          config.tz,
+          () => {
+            if (isPickDay(config, DateTime.now().setZone(config.tz))) onReminderCallback(channel, name);
+          },
+          `Reminder job for ${name}`
+        );
+      }
     }
     
     // Store the jobs if they were created successfully
-    if (pickJob || dailyResetJob || speakingOrderJob) {
-      this.scheduledJobs.set(jobKey, { pickJob, dailyResetJob, speakingOrderJob });
+    if (pickJob || dailyResetJob || speakingOrderJob || reminderJob) {
+      this.scheduledJobs.set(jobKey, { pickJob, dailyResetJob, speakingOrderJob, reminderJob });
     }
   }
 
