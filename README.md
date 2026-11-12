@@ -17,6 +17,7 @@ Whether you're running on-call rotations, meeting facilitators, or any recurring
 - **Flexible scheduling** – weekly, fortnightly or monthly, on any day(s) of the week, at any 30-minute interval, in any timezone (UTC-12 to UTC+14)
 - **Accept or skip** – each pick posts a message with Accept/Skip buttons; skipped members move to the back of the queue until the next day
 - **In-place message updates** – accepted picks update the original message rather than posting a new one, keeping channels tidy
+- **Not-accepted reminders** – optionally nudge the picked person in the pick's thread if they haven't accepted by a set time that day (per rotation)
 - **Silent skips** – when someone skips, the next person is picked silently; a record of skips is logged in the thread
 
 ### Leave management

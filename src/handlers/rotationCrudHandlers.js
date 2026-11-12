@@ -8,6 +8,7 @@ const { compareByLastAccepted, generateShuffledRotation } = require('../utils/ro
 const { getIsoDateTz }          = require('../utils/dateHelpers');
 const { normalizeRotationName } = require('../utils/rotationHelpers');
 const { readSpeakingOrderFields } = require('../utils/speakingOrderModalBlocks');
+const { readPickReminderFields, validatePickReminder } = require('../utils/pickReminderModalBlocks');
 const { readPickNotes }         = require('../utils/pickNotesModalBlocks');
 const { initialAnchorWeek }     = require('../utils/pickSchedule');
 const config                    = require('../../config');
@@ -200,6 +201,11 @@ class RotationCrudHandlers {
     const tzValue    = v.schedule_tz.tz_select.selected_option?.value || 'Etc/GMT+0';
     const speakingOrderFields = readSpeakingOrderFields(v);
     const pickNotes  = readPickNotes(v);
+    const reminderFields = readPickReminderFields(v);
+
+    // ── Validate reminder ────────────────────────────────────────────────────
+    const reminderErrors = validatePickReminder(reminderFields, time);
+    if (reminderErrors) return ack({ response_action: 'errors', errors: reminderErrors });
 
     const oldCfg     = this.bot.configStore.getItem(channel, editingName);
     const oldMembers = oldCfg?.members || [];
@@ -210,6 +216,7 @@ class RotationCrudHandlers {
     const newConfig = {
       days, time, members: newMembers, tz: tzValue, frequency,
       ...speakingOrderFields,
+      ...reminderFields,
       pickNotes,
       startDate: oldCfg?.startDate || new Date().toISOString()
     };

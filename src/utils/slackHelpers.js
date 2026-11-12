@@ -7,6 +7,7 @@
 
 const { formatDateTz } = require('./dateHelpers');
 const { buildSpeakingOrderSettingsBlocks } = require('./speakingOrderModalBlocks');
+const { buildPickReminderBlocks } = require('./pickReminderModalBlocks');
 const { buildPickNotesInputBlocks } = require('./pickNotesModalBlocks');
 const { buildPickNotesMessageBlocks } = require('./pickNotes');
 
@@ -268,6 +269,8 @@ function buildNewRotationView(channel, preName = '', existingConfig = null, time
           options: timezoneOptions
         }
       },
+
+      ...buildPickReminderBlocks(existingConfig),
 
       ...buildSpeakingOrderSettingsBlocks(existingConfig, preName),
 
