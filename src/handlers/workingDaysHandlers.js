@@ -13,17 +13,19 @@ const { buildLeaveView }                 = require('../bot/leaveModalBuilders');
 // ── Open Form ─────────────────────────────────────────────────────────────────
 
 /**
- * Pushes the working-days form. The button value says which channel and,
- * when clicked from a row, which person to preselect.
+ * Pushes the working-days form. The value says which channel and, when
+ * chosen from a row's overflow menu, which person to preselect.
  *
- * Example action.value: '{"channel":"C123","userId":"U456"}' or '{"channel":"C123"}'
+ * Example value: '{"channel":"C123","userId":"U456"}' (row menu)
+ *             or '{"channel":"C123"}'                 (footer button)
  */
 async function handleWorkingDaysOpen(bot, { ack, action, body, client }) {
   await ack();
 
   let parsed;
   try {
-    parsed = JSON.parse(action.value);
+    // Overflow menus send the chosen option's value; buttons send their own
+    parsed = JSON.parse(action.selected_option?.value ?? action.value);
   } catch {
     console.error('[ERROR] working_days_open: could not parse action value', action.value);
     return;
