@@ -60,13 +60,16 @@ async function startPick(bot, channel, name) {
   // out of this rotation, in the rotation's timezone), skip them
   // automatically and move to the next member. Guard against an infinite loop
   // by capping attempts at the number of rotation members.
-  const pickDateIso = DateTime.now().setZone(cfg.tz).toISODate();
+  // The moment, not just the date, so people in other timezones are checked
+  // against their own calendar day
+  const pickMoment  = DateTime.now().setZone(cfg.tz);
+  const pickDateIso = pickMoment.toISODate();
   const maxAutoSkips = (cfg.members || []).length;
   let autoSkipCount = 0;
 
   let turn = peekNextUser(bot.queueStore, channel, name, cfg);
   while (turn && autoSkipCount < maxAutoSkips) {
-    const reason = getUnavailableReason(bot, channel, turn.user, pickDateIso, cfg);
+    const reason = getUnavailableReason(bot, channel, turn.user, pickMoment, cfg);
     if (!reason) break;
     console.log(`[INFO] Auto-skipping <@${turn.user}> for '${name}' – ${reason} ${pickDateIso}`);
     handleUserSkip(bot.queueStore, channel, name, turn.user, cfg);

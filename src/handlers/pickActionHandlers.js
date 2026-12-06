@@ -132,12 +132,13 @@ class PickActionHandlers {
     // A manual skip can land the queue on a member who's on leave, not working
     // or opted out today; keep advancing until we reach someone available,
     // capped at the member count so it can't loop forever.
-    const pickDateIso  = DateTime.now().setZone(cfg.tz).toISODate();
+    const pickMoment   = DateTime.now().setZone(cfg.tz);
+    const pickDateIso  = pickMoment.toISODate();
     const maxAutoSkips = (cfg.members || []).length;
 
     let nextTurn      = handleUserSkip(this.bot.queueStore, channelId, name, skippedUser, cfg);
     let autoSkipCount = 0;
-    const reasonFor = user => getUnavailableReason(this.bot, channelId, user, pickDateIso, cfg);
+    const reasonFor = user => getUnavailableReason(this.bot, channelId, user, pickMoment, cfg);
     while (nextTurn && autoSkipCount < maxAutoSkips && reasonFor(nextTurn.user)) {
       console.log(`[INFO] Auto-skipping <@${nextTurn.user}> for '${name}' – ${reasonFor(nextTurn.user)} ${pickDateIso}`);
       nextTurn = handleUserSkip(this.bot.queueStore, channelId, name, nextTurn.user, cfg);

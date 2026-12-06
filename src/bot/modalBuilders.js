@@ -314,9 +314,7 @@ function buildQueueBlocks(bot, channel, name, cfg, members) {
   );
 
   // Check availability/skip status using today's date in the rotation's timezone
-  const todayIso = DateTime.now()
-    .setZone(cfg.tz || "UTC")
-    .toISODate();
+  const now = DateTime.now().setZone(cfg.tz || "UTC");
 
   // Re-sort for display only — does not affect the stored queue.
   // Primary: next up date ascending (soonest first; members with an estimate rank above those without).
@@ -336,7 +334,7 @@ function buildQueueBlocks(bot, channel, name, cfg, members) {
   // Example row: ['1. @Alice _(not working)_', 'Mon 19 May'] or ['4. @Dave', '—']
   const fieldPairs = schedule.map((entry, i) => {
     let userText = `${i + 1}. <@${entry.user}>`;
-    const reason = getUnavailableReason(bot, channel, entry.user, todayIso, cfg);
+    const reason = getUnavailableReason(bot, channel, entry.user, now, cfg);
     if (reason) {
       userText += ` _(${REASON_LABELS[reason]})_`;
     } else if (entry.isSkipped) {

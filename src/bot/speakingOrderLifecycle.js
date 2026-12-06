@@ -63,7 +63,8 @@ async function postSpeakingOrder(bot, channel, name, force = false) {
   const cfg = bot.configStore.getItem(channel, name);
   if (!hasSpeakingOrder(cfg)) return;
 
-  const todayIso = DateTime.now().setZone(cfg.tz).toISODate();
+  const now      = DateTime.now().setZone(cfg.tz);
+  const todayIso = now.toISODate();
   const state = getListState(bot, channel, name);
 
   if (!force && !isWithinPickWindow(state.lastPickDate, todayIso)) {
@@ -80,7 +81,7 @@ async function postSpeakingOrder(bot, channel, name, force = false) {
   // rotation) are left off entirely rather than struck through
   const order = buildSpeakingOrder(
     cfg.members || [],
-    userId => isUserUnavailable(bot, channel, userId, todayIso, cfg)
+    userId => isUserUnavailable(bot, channel, userId, now, cfg)
   );
   const list = { date: todayIso, order, removed: [] };
 

@@ -6,7 +6,7 @@
 //   handleWorkingDaysOpen    – pushes the working-days form (action: working_days_open)
 //   handleWorkingDaysSubmit  – saves days and refreshes the tab (view: dill_working_days)
 
-const { getWorkingDays, setWorkingDays } = require('../bot/availabilityHelpers');
+const { getWorkingDays, getUserTimezone, setWorkingDays } = require('../bot/availabilityHelpers');
 const { buildWorkingDaysFormView }       = require('../bot/workingDaysModalBuilders');
 const { buildLeaveView }                 = require('../bot/leaveModalBuilders');
 
@@ -33,7 +33,8 @@ async function handleWorkingDaysOpen(bot, { ack, action, body, client }) {
 
   const { channel, userId = null } = parsed;
   const currentDays = userId ? getWorkingDays(bot.availabilityStore, channel, userId) : null;
-  const view = buildWorkingDaysFormView(channel, userId, currentDays);
+  const currentTz   = userId ? getUserTimezone(bot.availabilityStore, channel, userId) : null;
+  const view = buildWorkingDaysFormView(channel, userId, currentDays, currentTz, bot.timezoneOptions || []);
 
   await client.views.push({ trigger_id: body.trigger_id, view });
 }
@@ -50,6 +51,9 @@ async function handleWorkingDaysSubmit(bot, { ack, view, client }) {
   const userIds = values.wd_users?.users_input?.selected_users || [];
   // e.g. ['mon', 'tue', 'wed', 'thu']
   const days    = (values.wd_days?.days_input?.selected_options || []).map(o => o.value);
+  // 'keep' → leave as is (undefined), 'rotation' → clear (null), else a zone
+  const tzValue = values.wd_tz?.tz_input?.selected_option?.value || 'keep';
+  const tz      = tzValue === 'keep' ? undefined : tzValue === 'rotation' ? null : tzValue;
 
   // ── Validate ──
   if (userIds.length === 0) {
@@ -64,7 +68,7 @@ async function handleWorkingDaysSubmit(bot, { ack, view, client }) {
   await ack();
 
   for (const userId of userIds) {
-    setWorkingDays(bot.availabilityStore, channel, userId, days);
+    setWorkingDays(bot.availabilityStore, channel, userId, days, tz);
   }
 
   await bot.createBackup();

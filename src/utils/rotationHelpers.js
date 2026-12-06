@@ -322,26 +322,28 @@ function estimateNextPickDates(schedule, config, stores, channel, limit = 3) {
   const tz        = config.tz || 'UTC';
   const today     = DateTime.now().setZone(tz);
   const todayIso  = today.toISODate();
-  let   pickDates = generateUpcomingPickDates(config, today, 365);
+  // Full pick moments (not just dates) so each person's own timezone decides
+  // which of their days a pick lands on
+  let   pickTimes = upcomingPickTimes(config, today, 365);
 
   // If any member accepted today, that pick is already consumed — exclude today
   // so the simulation doesn't show it as an upcoming slot.
   if (schedule.some(e => e.lastAcceptedDate === todayIso)) {
-    pickDates = pickDates.filter(d => d.toISODate() !== todayIso);
+    pickTimes = pickTimes.filter(t => t.toISODate() !== todayIso);
   }
 
   // Simulated FIFO queue — starts in actual queue order (sorted by lastAcceptedDate)
   const queue  = schedule.map(e => e.user);
   const result = new Map();
 
-  for (const pickDate of pickDates) {
+  for (const pickTime of pickTimes) {
     if (result.size >= limit) break;
 
-    const dateIso = pickDate.toISODate();
+    const dateIso = pickTime.toISODate();
 
     // First person in the simulated queue who is available on this date
     const pickedIndex = queue.findIndex(
-      userId => !isUserUnavailable(stores, channel, userId, dateIso, config)
+      userId => !isUserUnavailable(stores, channel, userId, pickTime, config)
     );
     if (pickedIndex === -1) continue; // No one available this pick date
 
