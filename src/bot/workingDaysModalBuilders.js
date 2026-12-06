@@ -3,9 +3,9 @@
 // The working-days half of the Leave & Working Days tab:
 //
 //   buildWeekGridBlocks(bot, channel)
-//     One row per person, one column per day for the next 7 days, showing
-//     whether they're available, on leave or not working. Each row has an
-//     "Edit" button that opens the working-days form for that person.
+//     One line per person, one cell per weekday (Mon–Fri) for the current
+//     week, showing whether they're available, on leave or not working. Each
+//     row has a ⋯ menu that opens the working-days form for that person.
 //
 //   buildWorkingDaysFormView(channel, userId, currentDays)
 //     The form (callback_id: 'dill_working_days') pushed on top of the tab.
@@ -67,16 +67,30 @@ function channelTimezone(bot, channel) {
 // ── Week Grid ─────────────────────────────────────────────────────────────────
 
 /**
+ * The Mon–Fri of the week to show: this week, or next week from Saturday on,
+ * since a finished week isn't useful to plan around.
+ *
+ * @param {DateTime} today
+ * @returns {DateTime[]} e.g. [Mon 7 Dec, Tue 8 Dec, … Fri 11 Dec]
+ */
+function weekdaysToShow(today) {
+  const monday = today.weekday >= 6
+    ? today.plus({ weeks: 1 }).startOf('week')
+    : today.startOf('week'); // luxon weeks start on Monday
+  return Array.from({ length: 5 }, (_, i) => monday.plus({ days: i }));
+}
+
+/**
  * Builds one person's row of cells for the given days.
  *
  * @example
- * // → 'Mon :white_check_mark:   Tue :palm_tree:   Wed :heavy_minus_sign:   …'
+ * // → 'Mon :white_check_mark:  Tue :palm_tree:  Wed :heavy_minus_sign:  …'
  */
 function buildWeekRow(bot, channel, userId, days) {
   return days.map(day => {
     const reason = getUnavailableReason(bot, channel, userId, day.toISODate());
     return `${day.toFormat('ccc')} ${CELL_EMOJI[reason || 'available']}`;
-  }).join('   ');
+  }).join('  ');
 }
 
 /**
@@ -88,11 +102,11 @@ function buildWeekRow(bot, channel, userId, days) {
  */
 function buildWeekGridBlocks(bot, channel) {
   const today  = DateTime.now().setZone(channelTimezone(bot, channel)).startOf('day');
-  const days   = Array.from({ length: 7 }, (_, i) => today.plus({ days: i }));
+  const days   = weekdaysToShow(today);
   const people = collectChannelPeople(bot, channel);
 
   const blocks = [
-    { type: 'header', text: { type: 'plain_text', text: 'Next 7 days' } },
+    { type: 'header', text: { type: 'plain_text', text: `Week of ${days[0].toFormat('ccc d LLL')}` } },
     {
       type: 'context',
       elements: [{
@@ -110,12 +124,16 @@ function buildWeekGridBlocks(bot, channel) {
   for (const userId of people.slice(0, MAX_GRID_ROWS)) {
     blocks.push({
       type: 'section',
-      text: { type: 'mrkdwn', text: `<@${userId}>\n${buildWeekRow(bot, channel, userId, days)}` },
+      text: { type: 'mrkdwn', text: `<@${userId}>   ${buildWeekRow(bot, channel, userId, days)}` },
+      // An overflow menu is far narrower than a button, which leaves room for
+      // the whole week on one line
       accessory: {
-        type: 'button',
-        text: { type: 'plain_text', text: 'Edit days' },
+        type: 'overflow',
         action_id: 'working_days_open',
-        value: JSON.stringify({ channel, userId }),
+        options: [{
+          text: { type: 'plain_text', text: 'Edit working days' },
+          value: JSON.stringify({ channel, userId }),
+        }],
       },
     });
   }

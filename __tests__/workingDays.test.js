@@ -57,19 +57,30 @@ describe('buildWeekGridBlocks', () => {
     expect(collectChannelPeople(bot, 'C1')).toEqual(['U1', 'U2', 'U3', 'U4', 'U5']);
   });
 
-  test('shows working, leave and not-working cells for the next 7 days', () => {
-    const bot = makeBot({
-      configs: { C1: { Sweep: { members: ['U1'], tz: 'UTC' } } },
-      availability: { C1: { U1: { workingDays: ['mon', 'tue', 'wed', 'thu', 'fri'] } } },
-      leave: { C1: { U1: [{ startDate: '2026-12-08', endDate: '2026-12-08' }] } },
-    });
-    const row = buildWeekGridBlocks(bot, 'C1').find(b => b.accessory?.action_id === 'working_days_open');
+  const gridBot = () => makeBot({
+    configs: { C1: { Sweep: { members: ['U1'], tz: 'UTC' } } },
+    availability: { C1: { U1: { workingDays: ['mon', 'tue', 'wed', 'thu'] } } },
+    leave: { C1: { U1: [{ startDate: '2026-12-08', endDate: '2026-12-08' }] } },
+  });
+  const rowOf = blocks => blocks.find(b => b.accessory?.action_id === 'working_days_open');
 
-    expect(row.text.text).toBe(
-      '<@U1>\nMon :white_check_mark:   Tue :palm_tree:   Wed :white_check_mark:   Thu :white_check_mark:   '
-      + 'Fri :white_check_mark:   Sat :heavy_minus_sign:   Sun :heavy_minus_sign:'
+  test('shows Mon–Fri of this week on one line', () => {
+    const blocks = buildWeekGridBlocks(gridBot(), 'C1');
+    expect(blocks[0].text.text).toBe('Week of Mon 7 Dec');
+    expect(rowOf(blocks).text.text).toBe(
+      '<@U1>   Mon :white_check_mark:  Tue :palm_tree:  Wed :white_check_mark:  Thu :white_check_mark:  Fri :heavy_minus_sign:'
     );
-    expect(JSON.parse(row.accessory.value)).toEqual({ channel: 'C1', userId: 'U1' });
+  });
+
+  test('row menu carries the channel and person', () => {
+    const option = rowOf(buildWeekGridBlocks(gridBot(), 'C1')).accessory.options[0];
+    expect(JSON.parse(option.value)).toEqual({ channel: 'C1', userId: 'U1' });
+  });
+
+  test('from Saturday it shows next week', () => {
+    jest.setSystemTime(new Date('2026-12-12T12:00:00Z')); // Sat
+    expect(buildWeekGridBlocks(gridBot(), 'C1')[0].text.text).toBe('Week of Mon 14 Dec');
+    jest.setSystemTime(new Date('2026-12-07T00:00:00Z'));
   });
 
   test('empty channel shows a hint and still offers Set Working Days', () => {
