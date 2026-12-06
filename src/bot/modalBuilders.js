@@ -10,7 +10,7 @@ const {
   getRotationSchedule,
   estimateNextPickDates,
 } = require("../utils/rotationHelpers");
-const { getUnavailableReason, REASON_LABELS } = require("./availabilityHelpers");
+const { getUnavailableReason } = require("./availabilityHelpers");
 const { nextPickTime } = require("../utils/pickSchedule");
 const { DateTime } = require("luxon");
 const { buildTabRow } = require("./surveyModalBuilders");
@@ -313,8 +313,10 @@ function buildQueueBlocks(bot, channel, name, cfg, members) {
     12,
   );
 
-  // Check availability/skip status using today's date in the rotation's timezone
-  const now = DateTime.now().setZone(cfg.tz || "UTC");
+  // Labels describe the rotation's next pick, not this minute – a queue is
+  // read as "who's up", so "right now" status (e.g. a Sunday in London while
+  // it's Monday in Sydney) only misleads. null when nothing is scheduled.
+  const nextPick = nextPickTime(cfg);
 
   // Re-sort for display only — does not affect the stored queue.
   // Primary: next up date ascending (soonest first; members with an estimate rank above those without).
@@ -331,12 +333,16 @@ function buildQueueBlocks(bot, channel, name, cfg, members) {
 
   // Build field pairs: [position + memberText, nextUpText] per entry.
   // Each section block holds up to 5 pairs (Slack caps fields at 10 elements).
-  // Example row: ['1. @Alice _(not working)_', 'Mon 19 May'] or ['4. @Dave', '—']
+  // Example row: ['1. @Alice _(on leave)_', 'Mon 19 May'] or ['4. @Dave', '—']
   const fieldPairs = schedule.map((entry, i) => {
     let userText = `${i + 1}. <@${entry.user}>`;
-    const reason = getUnavailableReason(bot, channel, entry.user, now, cfg);
-    if (reason) {
-      userText += ` _(${REASON_LABELS[reason]})_`;
+
+    // Only leave gets a label. Working days and opt-outs are recurring and
+    // already reflected in the "Next up" date, so labelling them adds noise.
+    const onLeaveAtNextPick = nextPick
+      && getUnavailableReason(bot, channel, entry.user, nextPick, cfg) === 'leave';
+    if (onLeaveAtNextPick) {
+      userText += " _(on leave)_";
     } else if (entry.isSkipped) {
       userText += " _(skipped)_";
     }

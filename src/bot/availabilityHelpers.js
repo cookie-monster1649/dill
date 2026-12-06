@@ -208,18 +208,8 @@ function keepOptOuts(optOutDays, members) {
   return Object.keys(kept).length ? kept : undefined;
 }
 
-// ── Display ───────────────────────────────────────────────────────────────────
-
-// Short labels for queue displays, e.g. "@Alice _(not working)_"
-const REASON_LABELS = {
-  leave:       'on leave',
-  not_working: 'not working',
-  opted_out:   'opted out',
-};
-
 module.exports = {
   WEEKDAY_TO_DAY,
-  REASON_LABELS,
   getWorkingDays,
   getOptOutDays,
   getChannelWorkingDays,
