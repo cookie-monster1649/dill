@@ -195,7 +195,7 @@ async function surveyTick(bot) {
           const today = now.toISODate();
 
           if (isSurveyDue(survey, now, sent[userId])) {
-            if (isUserUnavailable(bot, channel, userId, today)) continue;
+            if (isUserUnavailable(bot, channel, userId, now)) continue;
             await sendSurveyTo(bot, channel, name, userId, today);
             sentCount++;
           } else if (isReminderDue(survey, now, sent[userId], reminded[userId])) {

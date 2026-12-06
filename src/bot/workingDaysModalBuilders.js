@@ -7,7 +7,7 @@
 //     week, showing whether they're available, on leave or not working. Each
 //     row has a ⋯ menu that opens the working-days form for that person.
 //
-//   buildWorkingDaysFormView(channel, userId, currentDays)
+//   buildWorkingDaysFormView(channel, userId, currentDays, currentTz, timezoneOptions)
 //     The form (callback_id: 'dill_working_days') pushed on top of the tab.
 //
 // Slack modals have no table block, so the grid is a labelled row of emoji per
@@ -15,7 +15,7 @@
 // rotation and live in that rotation's settings.
 
 const { DateTime } = require('luxon');
-const { getChannelWorkingDays, getUnavailableReason, WEEKDAY_TO_DAY } = require('./availabilityHelpers');
+const { getChannelAvailabilityUsers, getUnavailableReason, WEEKDAY_TO_DAY } = require('./availabilityHelpers');
 
 // Modals cap at 100 blocks; leave room for the tab row, leave log and buttons
 const MAX_GRID_ROWS = 40;
@@ -25,6 +25,11 @@ const CELL_EMOJI = {
   leave:       ':palm_tree:',
   not_working: ':heavy_minus_sign:',
 };
+
+// Special timezone choices alongside the real zones. 'keep' only appears when
+// setting several people at once, so their existing zones aren't overwritten.
+const TZ_ROTATION = { text: { type: 'plain_text', text: 'Same as each rotation' }, value: 'rotation' };
+const TZ_KEEP     = { text: { type: 'plain_text', text: 'Keep each person\'s current timezone' }, value: 'keep' };
 
 const DAY_OPTIONS = Object.values(WEEKDAY_TO_DAY).map(day => ({
   text: { type: 'plain_text', text: day[0].toUpperCase() + day.slice(1) },
@@ -49,7 +54,7 @@ function collectChannelPeople(bot, channel) {
   for (const survey of Object.values(bot.surveyStore?.data?.[channel] || {})) {
     if (Array.isArray(survey?.members)) survey.members.forEach(u => people.add(u));
   }
-  Object.keys(getChannelWorkingDays(bot.availabilityStore, channel)).forEach(u => people.add(u));
+  getChannelAvailabilityUsers(bot.availabilityStore, channel).forEach(u => people.add(u));
   Object.keys(bot.leaveStore?.data?.[channel] || {}).forEach(u => people.add(u));
 
   return [...people];
@@ -166,12 +171,21 @@ function buildWeekGridBlocks(bot, channel) {
  * so several people can be set at once.
  *
  * @param {string}        channel
- * @param {string|null}   userId      - preselected person, if any
- * @param {string[]|null} currentDays - their current days; null = every day
+ * @param {string|null}   userId          - preselected person, if any
+ * @param {string[]|null} currentDays     - their current days; null = every day
+ * @param {string|null}   currentTz       - their timezone; null = same as rotation
+ * @param {object[]}      timezoneOptions - from generateTimezoneOptions()
  * @returns {object} Slack view payload
  */
-function buildWorkingDaysFormView(channel, userId = null, currentDays = null) {
+function buildWorkingDaysFormView(channel, userId = null, currentDays = null, currentTz = null, timezoneOptions = []) {
   const selected = currentDays || Object.values(WEEKDAY_TO_DAY);
+
+  // e.g. [Same as each rotation, (UTC-12:00) Baker Island, …] – plus "Keep"
+  // first when no single person is being edited
+  const tzOptions = [...(userId ? [] : [TZ_KEEP]), TZ_ROTATION, ...timezoneOptions];
+  const initialTz = userId
+    ? tzOptions.find(o => o.value === currentTz) || TZ_ROTATION
+    : TZ_KEEP;
 
   return {
     type: 'modal',
@@ -201,6 +215,18 @@ function buildWorkingDaysFormView(channel, userId = null, currentDays = null) {
           action_id: 'days_input',
           options: DAY_OPTIONS,
           initial_options: DAY_OPTIONS.filter(o => selected.includes(o.value)),
+        },
+      },
+      {
+        type: 'input',
+        block_id: 'wd_tz',
+        label: { type: 'plain_text', text: 'Their timezone' },
+        hint: { type: 'plain_text', text: 'Decides which of their days a pick lands on, e.g. a Tuesday morning Sydney pick is still Monday in London.' },
+        element: {
+          type: 'static_select',
+          action_id: 'tz_input',
+          options: tzOptions,
+          initial_option: initialTz,
         },
       },
       {
