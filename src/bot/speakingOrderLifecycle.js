@@ -15,7 +15,7 @@
 
 const { DateTime } = require('luxon');
 const { slackApiCall } = require('../utils/slackHelpers');
-const { isUserOnLeave } = require('./leaveHelpers');
+const { isUserUnavailable } = require('./availabilityHelpers');
 const {
   OPT_OUT_REACTION,
   hasSpeakingOrder,
@@ -76,10 +76,11 @@ async function postSpeakingOrder(bot, channel, name, force = false) {
   }
 
   // ── Build the order ──
-  // People on leave today are left off entirely rather than struck through
+  // People unavailable today (leave, not working, opted out of this
+  // rotation) are left off entirely rather than struck through
   const order = buildSpeakingOrder(
     cfg.members || [],
-    userId => isUserOnLeave(bot.leaveStore, channel, userId, todayIso)
+    userId => isUserUnavailable(bot, channel, userId, todayIso, cfg)
   );
   const list = { date: todayIso, order, removed: [] };
 
