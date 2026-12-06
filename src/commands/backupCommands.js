@@ -201,6 +201,9 @@ async function handleKillKillKillCommand(bot, client, body, channel, args) {
     ...(bot.leaveStore
       ? [['leaveStore', bot.leaveStore]]
       : []),
+    ...(bot.availabilityStore
+      ? [['availabilityStore', bot.availabilityStore]]
+      : []),
   ];
 
   for (const [label, store] of storesToClear) {

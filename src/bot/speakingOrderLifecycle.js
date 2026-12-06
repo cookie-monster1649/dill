@@ -15,7 +15,7 @@
 
 const { DateTime } = require('luxon');
 const { slackApiCall } = require('../utils/slackHelpers');
-const { isUserOnLeave } = require('./leaveHelpers');
+const { isUserUnavailable } = require('./availabilityHelpers');
 const {
   OPT_OUT_REACTION,
   hasSpeakingOrder,
@@ -63,7 +63,8 @@ async function postSpeakingOrder(bot, channel, name, force = false) {
   const cfg = bot.configStore.getItem(channel, name);
   if (!hasSpeakingOrder(cfg)) return;
 
-  const todayIso = DateTime.now().setZone(cfg.tz).toISODate();
+  const now      = DateTime.now().setZone(cfg.tz);
+  const todayIso = now.toISODate();
   const state = getListState(bot, channel, name);
 
   if (!force && !isWithinPickWindow(state.lastPickDate, todayIso)) {
@@ -76,10 +77,11 @@ async function postSpeakingOrder(bot, channel, name, force = false) {
   }
 
   // ── Build the order ──
-  // People on leave today are left off entirely rather than struck through
+  // People unavailable today (leave, not working, opted out of this
+  // rotation) are left off entirely rather than struck through
   const order = buildSpeakingOrder(
     cfg.members || [],
-    userId => isUserOnLeave(bot.leaveStore, channel, userId, todayIso)
+    userId => isUserUnavailable(bot, channel, userId, now, cfg)
   );
   const list = { date: todayIso, order, removed: [] };
 

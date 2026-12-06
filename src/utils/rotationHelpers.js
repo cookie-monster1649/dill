@@ -1,6 +1,6 @@
 const { DateTime }      = require('luxon');
 const { getIsoDateTz } = require('./dateHelpers');
-const { isUserOnLeave } = require('../bot/leaveHelpers');
+const { isUserUnavailable } = require('../bot/availabilityHelpers');
 const { upcomingPickTimes } = require('./pickSchedule');
 
 /**
@@ -305,7 +305,7 @@ function generateUpcomingPickDates(config, from, maxDays = 180) {
  * Estimates the next pick date for the next `limit` actual picks in the simulation.
  * Simulates picks forward from today and records dates for whoever genuinely gets
  * picked next — regardless of their position in the queue. This means someone on
- * leave who would otherwise be next will correctly yield their slot to the next
+ * leave (or not working / opted out) who would otherwise be next will correctly yield their slot to the next
  * available member.
  *
  * Example output (limit=3, where U123 is on leave so U789 jumps ahead):
@@ -313,37 +313,39 @@ function generateUpcomingPickDates(config, from, maxDays = 180) {
  *
  * @param {object[]} schedule   - Sorted queue [{user, lastAcceptedDate, isSkipped}]
  * @param {object}   config     - Rotation config
- * @param {object}   leaveStore - NestedStore for leave data
+ * @param {object}   stores     - { leaveStore, availabilityStore }, usually `bot`
  * @param {string}   channel    - Slack channel ID
  * @param {number}   [limit=3]  - How many picks to estimate
  * @returns {Map<string, string>} userId → ISO date string
  */
-function estimateNextPickDates(schedule, config, leaveStore, channel, limit = 3) {
+function estimateNextPickDates(schedule, config, stores, channel, limit = 3) {
   const tz        = config.tz || 'UTC';
   const today     = DateTime.now().setZone(tz);
   const todayIso  = today.toISODate();
-  let   pickDates = generateUpcomingPickDates(config, today, 365);
+  // Full pick moments (not just dates) so each person's own timezone decides
+  // which of their days a pick lands on
+  let   pickTimes = upcomingPickTimes(config, today, 365);
 
   // If any member accepted today, that pick is already consumed — exclude today
   // so the simulation doesn't show it as an upcoming slot.
   if (schedule.some(e => e.lastAcceptedDate === todayIso)) {
-    pickDates = pickDates.filter(d => d.toISODate() !== todayIso);
+    pickTimes = pickTimes.filter(t => t.toISODate() !== todayIso);
   }
 
   // Simulated FIFO queue — starts in actual queue order (sorted by lastAcceptedDate)
   const queue  = schedule.map(e => e.user);
   const result = new Map();
 
-  for (const pickDate of pickDates) {
+  for (const pickTime of pickTimes) {
     if (result.size >= limit) break;
 
-    const dateIso = pickDate.toISODate();
+    const dateIso = pickTime.toISODate();
 
-    // First person in the simulated queue who is not on leave on this date
+    // First person in the simulated queue who is available on this date
     const pickedIndex = queue.findIndex(
-      userId => !isUserOnLeave(leaveStore, channel, userId, dateIso)
+      userId => !isUserUnavailable(stores, channel, userId, pickTime, config)
     );
-    if (pickedIndex === -1) continue; // Everyone on leave this pick date
+    if (pickedIndex === -1) continue; // No one available this pick date
 
     const pickedUser = queue[pickedIndex];
 

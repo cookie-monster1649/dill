@@ -58,6 +58,7 @@ class PersistentStorageService {
         activestate: this.stores.stateStore.data || {},
         analytics: this.stores.analyticsService?.analyticsStore.data || {},
         leave: this.stores.leaveStore?.data || {},
+        availability: this.stores.availabilityStore?.data || {},
         surveys: this.stores.surveyStore?.data || {},
         surveystate: this.stores.surveyStateStore?.data || {}
       },
@@ -473,6 +474,13 @@ class PersistentStorageService {
         this.stores.leaveStore.data = dump.data.leave;
         this.stores.leaveStore.save();
         console.log('[INFO] Restored leave store');
+      }
+
+      // Guard for older backups that pre-date working days
+      if (dump.data.availability && this.stores.availabilityStore) {
+        this.stores.availabilityStore.data = dump.data.availability;
+        this.stores.availabilityStore.save();
+        console.log('[INFO] Restored availability store');
       }
 
       // Guard for older backups that pre-date daily surveys

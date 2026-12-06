@@ -13,7 +13,7 @@ const { buildPickBlocks, extractRotationInfo } = require('../utils/slackHelpers'
 const { handleUserSkip, handleFutureSkip }     = require('../utils/rotationHelpers');
 const { reorderAfterAccept }                   = require('../utils/rotationHelpers');
 const { formatDateTz, getIsoDateTz }           = require('../utils/dateHelpers');
-const { isUserOnLeave }                        = require('../bot/leaveHelpers');
+const { getUnavailableReason }                 = require('../bot/availabilityHelpers');
 const { DateTime }                             = require('luxon');
 const config                                   = require('../../config');
 
@@ -128,34 +128,32 @@ class PickActionHandlers {
 
     const cfg = this.bot.configStore.getItem(channelId, name) || {};
 
-    // ── Advance the queue, auto-skipping anyone currently on leave ──────────
-    // A manual skip can land the queue on a member who's on leave today;
-    // keep advancing until we reach someone available, capped at the member
-    // count so an all-on-leave rotation can't loop forever.
-    const pickDateIso  = DateTime.now().setZone(cfg.tz).toISODate();
+    // ── Advance the queue, auto-skipping anyone unavailable today ───────────
+    // A manual skip can land the queue on a member who's on leave, not working
+    // or opted out today; keep advancing until we reach someone available,
+    // capped at the member count so it can't loop forever.
+    const pickMoment   = DateTime.now().setZone(cfg.tz);
+    const pickDateIso  = pickMoment.toISODate();
     const maxAutoSkips = (cfg.members || []).length;
 
     let nextTurn      = handleUserSkip(this.bot.queueStore, channelId, name, skippedUser, cfg);
     let autoSkipCount = 0;
-    while (
-      nextTurn &&
-      autoSkipCount < maxAutoSkips &&
-      isUserOnLeave(this.bot.leaveStore, channelId, nextTurn.user, pickDateIso)
-    ) {
-      console.log(`[INFO] Auto-skipping <@${nextTurn.user}> for '${name}' – on leave ${pickDateIso}`);
+    const reasonFor = user => getUnavailableReason(this.bot, channelId, user, pickMoment, cfg);
+    while (nextTurn && autoSkipCount < maxAutoSkips && reasonFor(nextTurn.user)) {
+      console.log(`[INFO] Auto-skipping <@${nextTurn.user}> for '${name}' – ${reasonFor(nextTurn.user)} ${pickDateIso}`);
       nextTurn = handleUserSkip(this.bot.queueStore, channelId, name, nextTurn.user, cfg);
       autoSkipCount++;
     }
 
-    // If everyone in the rotation is on leave, the loop above exhausts its
-    // budget with `nextTurn` still pointing at someone unavailable.
-    const allOnLeave = nextTurn && isUserOnLeave(this.bot.leaveStore, channelId, nextTurn.user, pickDateIso);
-    const nextUser   = allOnLeave ? null : nextTurn?.user;
+    // If no one is available, the loop above exhausts its budget with
+    // `nextTurn` still pointing at someone unavailable.
+    const noneAvailable = nextTurn && reasonFor(nextTurn.user);
+    const nextUser      = noneAvailable ? null : nextTurn?.user;
 
     // ── Post a thread note then update the original message ──────────────────
     const noteText = nextUser
       ? `*${name}*: <@${responder}> skipped <@${skippedUser}>. Moving on to <@${nextUser}>.`
-      : `*${name}*: <@${responder}> skipped <@${skippedUser}>. Everyone else is on leave today – no pick this round.`;
+      : `*${name}*: <@${responder}> skipped <@${skippedUser}>. No one’s available today – no pick this round.`;
     await client.chat.postMessage({
       channel:   channelId,
       thread_ts: messageTs,
@@ -165,11 +163,11 @@ class PickActionHandlers {
     const now    = DateTime.now().setZone(cfg.tz);
     const blocks = nextUser
       ? buildPickBlocks(name, nextUser, cfg.tz, now.toJSDate(), cfg.pickNotes)
-      : [{ type: 'section', text: { type: 'mrkdwn', text: `*${name}*: :palm_tree: Everyone is on leave today – no pick this round.` } }];
+      : [{ type: 'section', text: { type: 'mrkdwn', text: `*${name}*: :palm_tree: No one’s available today – no pick this round.` } }];
     await client.chat.update({
       channel: channelId,
       ts:      messageTs,
-      text:    nextUser ? `Rotation pick for ${name}: <@${nextUser}>` : `Rotation pick for ${name}: everyone on leave today`,
+      text:    nextUser ? `Rotation pick for ${name}: <@${nextUser}>` : `Rotation pick for ${name}: no one’s available today`,
       blocks
     });
 

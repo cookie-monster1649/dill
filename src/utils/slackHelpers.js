@@ -8,6 +8,7 @@
 const { formatDateTz } = require('./dateHelpers');
 const { buildSpeakingOrderSettingsBlocks } = require('./speakingOrderModalBlocks');
 const { buildPickNotesInputBlocks } = require('./pickNotesModalBlocks');
+const { buildOptOutInput, MAX_MEMBERS_WITH_OPT_OUTS } = require('./optOutModalBlocks');
 const { buildPickNotesMessageBlocks } = require('./pickNotes');
 
 /**
@@ -144,6 +145,9 @@ function buildPickBlocks(rotationName, userId, tz, pickDate = new Date(), notes 
  */
 function buildNewRotationView(channel, preName = '', existingConfig = null, timezoneOptions = [], schedule = null) {
   const members = (existingConfig || {}).members || [];
+  // Opt-out pickers add a block per member; drop them for very large rotations
+  // rather than exceed Slack's 100-block modal limit
+  const showOptOuts = members.length <= MAX_MEMBERS_WITH_OPT_OUTS;
   
   const dayOptions = [
     { text: { type: 'plain_text', text: 'Mon' }, value: 'mon' },
@@ -271,15 +275,15 @@ function buildNewRotationView(channel, preName = '', existingConfig = null, time
 
       ...buildSpeakingOrderSettingsBlocks(existingConfig, preName),
 
-      // Last accepted dates — only shown when editing an existing rotation.
-      // Each member gets a mrkdwn section (renders the @mention) paired with an
-      // input block (datepicker value is captured on submit).
+      // Per-member settings — only shown when editing an existing rotation.
+      // Each member gets a mrkdwn section (renders the @mention) followed by
+      // their last accepted date and the days they sit out of this rotation.
       ...(preName && schedule && members.length > 0 ? [
         { type: 'divider' },
-        { type: 'header', text: { type: 'plain_text', text: 'Last Accepted Dates' } },
+        { type: 'header', text: { type: 'plain_text', text: 'Members' } },
         {
           type: 'context',
-          elements: [{ type: 'mrkdwn', text: '_Adjust when each member last accepted a pick. Affects the rotation order._' }],
+          elements: [{ type: 'mrkdwn', text: '_*Last* sets when each member last accepted a pick, which affects the order. *Sits out on* skips them for this rotation only on those days – for days they don\'t work at all, use Leave & Working Days. New members appear here after saving._' }],
         },
         ...members.flatMap((memberId, index) => {
           const entry = schedule.find(s => s.user === memberId);
@@ -298,6 +302,7 @@ function buildNewRotationView(channel, preName = '', existingConfig = null, time
                 ...(currentDate && { initial_date: currentDate }),
               },
             },
+            ...(showOptOuts ? [buildOptOutInput(existingConfig, memberId, index)] : []),
           ];
         }),
       ] : []),
