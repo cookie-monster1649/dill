@@ -8,9 +8,13 @@
 //   opted_out    – recurring weekdays the person has opted out of for one
 //                  rotation only (e.g. works Fridays but not Sweep on Fridays)
 //
-// Working days live in availabilityStore, keyed channel → userId:
-//   { "C123": { "U456": { "workingDays": ["mon", "tue", "wed", "thu"] } } }
-// No entry means "works every day", so existing channels behave as before.
+// Working days and timezones live in availabilityStore, keyed channel → userId:
+//   { "C123": { "U456": { "workingDays": ["mon", "tue", "wed", "thu"], "tz": "Europe/London" } } }
+// No workingDays means "works every day"; no tz means "use the rotation's
+// timezone", so existing channels behave as before.
+//
+// The timezone decides which calendar day a moment falls on for that person:
+// a 06:00 Tuesday Sydney pick is still Monday afternoon in London.
 //
 // Opt-outs live on the rotation config so they follow renames and deletes:
 //   cfg.optOutDays = { "U456": ["fri"] }
@@ -65,28 +69,58 @@ function getChannelWorkingDays(availabilityStore, channel) {
   return result;
 }
 
+/**
+ * Returns the user's timezone, or null when none is set.
+ *
+ * @returns {string|null} e.g. 'Europe/London'
+ */
+function getUserTimezone(availabilityStore, channel, userId) {
+  return availabilityStore?.data?.[channel]?.[userId]?.tz || null;
+}
+
+/**
+ * Everyone with any availability setting (working days or timezone).
+ *
+ * @returns {string[]} e.g. ['U456', 'U789']
+ */
+function getChannelAvailabilityUsers(availabilityStore, channel) {
+  return Object.keys(availabilityStore?.data?.[channel] || {});
+}
+
 // ── Write ─────────────────────────────────────────────────────────────────────
 
 /**
- * Sets a user's working days and persists. Choosing all seven days clears the
- * entry, since "works every day" is the default and needs no storage.
+ * Sets a user's working days and timezone, then persists. Defaults aren't
+ * stored: all seven days or no timezone simply leave that field out, and an
+ * entry with nothing left is removed.
  *
- * @param {object}   availabilityStore
- * @param {string}   channel
- * @param {string}   userId
- * @param {string[]} days - e.g. ['mon', 'tue', 'wed', 'thu']
+ * @param {object}      availabilityStore
+ * @param {string}      channel
+ * @param {string}      userId
+ * @param {string[]}    days     - e.g. ['mon', 'tue', 'wed', 'thu']
+ * @param {string|null} [tz]     - e.g. 'Europe/London'; undefined keeps the current one
+ *
+ * @example
+ * setWorkingDays(store, 'C1', 'U1', ['mon', 'tue'], 'Europe/London')
+ * // store.data.C1.U1 → { workingDays: ['mon', 'tue'], tz: 'Europe/London' }
  */
-function setWorkingDays(availabilityStore, channel, userId, days) {
+function setWorkingDays(availabilityStore, channel, userId, days, tz = undefined) {
   // Store in calendar order regardless of the order Slack returned them
   const ordered = Object.values(WEEKDAY_TO_DAY).filter(d => days.includes(d));
 
   if (!availabilityStore.data[channel]) availabilityStore.data[channel] = {};
+  const entry = { ...(availabilityStore.data[channel][userId] || {}) };
 
-  if (ordered.length === 7) {
-    delete availabilityStore.data[channel][userId];
-  } else {
-    availabilityStore.data[channel][userId] = { workingDays: ordered };
+  if (ordered.length === 7) delete entry.workingDays;
+  else entry.workingDays = ordered;
+
+  if (tz !== undefined) {
+    if (tz) entry.tz = tz;
+    else delete entry.tz;
   }
+
+  if (Object.keys(entry).length) availabilityStore.data[channel][userId] = entry;
+  else delete availabilityStore.data[channel][userId];
 
   if (Object.keys(availabilityStore.data[channel]).length === 0) {
     delete availabilityStore.data[channel];
@@ -98,21 +132,43 @@ function setWorkingDays(availabilityStore, channel, userId, days) {
 // ── Check ─────────────────────────────────────────────────────────────────────
 
 /**
- * Returns why the user is unavailable on the date, or null if available.
+ * Works out which calendar day `when` is for this person. A plain date is
+ * taken as-is; a moment is moved into the person's timezone first, falling
+ * back to the moment's own zone (the rotation's) when they haven't set one.
+ *
+ * @param {string|DateTime} when - '2026-12-11' or a luxon DateTime
+ * @returns {string} e.g. '2026-12-11'
+ *
+ * @example
+ * // Tue 06:00 Sydney, for someone in London → '2026-12-07' (Monday)
+ */
+function localDateFor(stores, channel, userId, when) {
+  if (typeof when === 'string') return when;
+  const tz = getUserTimezone(stores.availabilityStore, channel, userId);
+  return (tz ? when.setZone(tz) : when).toISODate();
+}
+
+/**
+ * Returns why the user is unavailable at `when`, or null if available.
  * Leave wins over the recurring reasons because it's the most specific.
  *
- * @param {object} stores                  - { leaveStore, availabilityStore }, usually `bot`
- * @param {string} channel
- * @param {string} userId
- * @param {string} isoDate                 - e.g. '2026-12-11'
- * @param {object} [cfg]                   - Rotation config; omit outside rotations
+ * Pass a DateTime for a real moment (a pick firing now) so the person's own
+ * timezone is respected; pass an ISO date when the day is already fixed.
+ *
+ * @param {object}          stores - { leaveStore, availabilityStore }, usually `bot`
+ * @param {string}          channel
+ * @param {string}          userId
+ * @param {string|DateTime} when   - e.g. '2026-12-11' or DateTime.now().setZone(cfg.tz)
+ * @param {object}          [cfg]  - Rotation config; omit outside rotations
  * @returns {'leave'|'not_working'|'opted_out'|null}
  *
  * @example
  * getUnavailableReason(bot, 'C1', 'U1', '2026-12-11', { optOutDays: { U1: ['fri'] } })
  * // → 'opted_out'
  */
-function getUnavailableReason(stores, channel, userId, isoDate, cfg = null) {
+function getUnavailableReason(stores, channel, userId, when, cfg = null) {
+  const isoDate = localDateFor(stores, channel, userId, when);
+
   if (stores.leaveStore && isUserOnLeave(stores.leaveStore, channel, userId, isoDate)) {
     return 'leave';
   }
@@ -130,8 +186,8 @@ function getUnavailableReason(stores, channel, userId, isoDate, cfg = null) {
 /**
  * Convenience boolean form of getUnavailableReason.
  */
-function isUserUnavailable(stores, channel, userId, isoDate, cfg = null) {
-  return getUnavailableReason(stores, channel, userId, isoDate, cfg) !== null;
+function isUserUnavailable(stores, channel, userId, when, cfg = null) {
+  return getUnavailableReason(stores, channel, userId, when, cfg) !== null;
 }
 
 // ── Maintenance ───────────────────────────────────────────────────────────────
@@ -167,6 +223,8 @@ module.exports = {
   getWorkingDays,
   getOptOutDays,
   getChannelWorkingDays,
+  getUserTimezone,
+  getChannelAvailabilityUsers,
   setWorkingDays,
   getUnavailableReason,
   isUserUnavailable,
