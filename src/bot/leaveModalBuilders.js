@@ -2,10 +2,11 @@
 //
 // Builds the two Slack modals that make up the leave UI:
 //
-//   buildLeaveView(leaveStore, channel)
-//     The main Leave Calendar modal (callback_id: 'dill_leave').
-//     Shows all upcoming leave chronologically with a "Remove" button per entry
-//     and a footer "Log Leave" button to open the add-leave form.
+//   buildLeaveView(bot, channel)
+//     The Leave & Working Days tab (callback_id: 'dill_leave'). Starts with
+//     the next-7-days grid (see workingDaysModalBuilders.js), then lists all
+//     upcoming leave chronologically with a "Remove" button per entry and a
+//     footer "Log Leave" button to open the add-leave form.
 //
 //   buildLeaveFormView(channel)
 //     The add-leave form (callback_id: 'dill_leave_add').
@@ -13,6 +14,7 @@
 
 const { getAllChannelLeave } = require('./leaveHelpers');
 const { buildTabRow } = require('./surveyModalBuilders');
+const { buildWeekGridBlocks } = require('./workingDaysModalBuilders');
 const { DateTime } = require('luxon');
 
 // ── Leave Calendar Modal ──────────────────────────────────────────────────────
@@ -23,12 +25,12 @@ const { DateTime } = require('luxon');
  * Example leave entry block:
  *   • <@U456>  Apr 14 – Apr 18 2026        [Remove]
  *
- * @param {object} leaveStore
+ * @param {object} bot     - needs leaveStore, availabilityStore, configStore, surveyStore
  * @param {string} channel
  * @returns {object[]} Slack blocks array
  */
-function buildLeaveViewBlocks(leaveStore, channel) {
-  const allLeave = getAllChannelLeave(leaveStore, channel);
+function buildLeaveViewBlocks(bot, channel) {
+  const allLeave = getAllChannelLeave(bot.leaveStore, channel);
   const blocks = [];
 
   // ── Tab navigation ────────────────────────────────────────────────────────
@@ -36,6 +38,12 @@ function buildLeaveViewBlocks(leaveStore, channel) {
   blocks.push(buildTabRow(channel, 'leave'));
   blocks.push({ type: 'divider' });
 
+  // ── Working days grid ─────────────────────────────────────────────────────
+  blocks.push(...buildWeekGridBlocks(bot, channel));
+  blocks.push({ type: 'divider' });
+
+  // ── Leave log ─────────────────────────────────────────────────────────────
+  blocks.push({ type: 'header', text: { type: 'plain_text', text: 'Leave' } });
   blocks.push({
     type: 'context',
     elements: [{ type: 'mrkdwn', text: '_Members on leave are automatically skipped during picks._' }],
@@ -87,18 +95,18 @@ function buildLeaveViewBlocks(leaveStore, channel) {
 /**
  * Returns the full Slack view payload for the Leave Calendar modal.
  *
- * @param {object} leaveStore
+ * @param {object} bot
  * @param {string} channel
  * @returns {object} Slack view payload
  */
-function buildLeaveView(leaveStore, channel) {
+function buildLeaveView(bot, channel) {
   return {
     type: 'modal',
     callback_id: 'dill_leave',
     private_metadata: channel,
-    title: { type: 'plain_text', text: 'Leave Calendar' },
+    title: { type: 'plain_text', text: 'Leave & Working Days' },
     close: { type: 'plain_text', text: 'Close' },
-    blocks: buildLeaveViewBlocks(leaveStore, channel),
+    blocks: buildLeaveViewBlocks(bot, channel),
   };
 }
 

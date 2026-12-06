@@ -27,7 +27,7 @@ const { buildLeaveView, buildLeaveFormView } = require('../bot/leaveModalBuilder
  */
 async function openLeaveModal(bot, client, viewId, viewHash, channel) {
   pruneExpiredLeave(bot.leaveStore, channel);
-  const view = buildLeaveView(bot.leaveStore, channel);
+  const view = buildLeaveView(bot, channel);
   await client.views.update({ view_id: viewId, hash: viewHash, view });
 }
 
@@ -98,7 +98,7 @@ async function handleLeaveAddSubmit(bot, { ack, view, client }) {
   // Refresh the parent Leave Calendar modal in place. The parent is the view
   // directly under dill_leave_add in the view stack.
   try {
-    const refreshedView = buildLeaveView(bot.leaveStore, channel);
+    const refreshedView = buildLeaveView(bot, channel);
     // hash is required by views.update to prevent race conditions
     await client.views.update({
       view_id: view.previous_view_id,
@@ -140,7 +140,7 @@ async function handleLeaveRemove(bot, { ack, action, body, client }) {
 
   // Refresh the modal in place so the removed entry disappears immediately
   try {
-    const refreshedView = buildLeaveView(bot.leaveStore, channel);
+    const refreshedView = buildLeaveView(bot, channel);
     await client.views.update({
       view_id: body.view.id,
       hash: body.view.hash,
