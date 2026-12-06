@@ -1,6 +1,6 @@
 const { DateTime }      = require('luxon');
 const { getIsoDateTz } = require('./dateHelpers');
-const { isUserOnLeave } = require('../bot/leaveHelpers');
+const { isUserUnavailable } = require('../bot/availabilityHelpers');
 const { upcomingPickTimes } = require('./pickSchedule');
 
 /**
@@ -305,7 +305,7 @@ function generateUpcomingPickDates(config, from, maxDays = 180) {
  * Estimates the next pick date for the next `limit` actual picks in the simulation.
  * Simulates picks forward from today and records dates for whoever genuinely gets
  * picked next — regardless of their position in the queue. This means someone on
- * leave who would otherwise be next will correctly yield their slot to the next
+ * leave (or not working / opted out) who would otherwise be next will correctly yield their slot to the next
  * available member.
  *
  * Example output (limit=3, where U123 is on leave so U789 jumps ahead):
@@ -313,12 +313,12 @@ function generateUpcomingPickDates(config, from, maxDays = 180) {
  *
  * @param {object[]} schedule   - Sorted queue [{user, lastAcceptedDate, isSkipped}]
  * @param {object}   config     - Rotation config
- * @param {object}   leaveStore - NestedStore for leave data
+ * @param {object}   stores     - { leaveStore, availabilityStore }, usually `bot`
  * @param {string}   channel    - Slack channel ID
  * @param {number}   [limit=3]  - How many picks to estimate
  * @returns {Map<string, string>} userId → ISO date string
  */
-function estimateNextPickDates(schedule, config, leaveStore, channel, limit = 3) {
+function estimateNextPickDates(schedule, config, stores, channel, limit = 3) {
   const tz        = config.tz || 'UTC';
   const today     = DateTime.now().setZone(tz);
   const todayIso  = today.toISODate();
@@ -339,11 +339,11 @@ function estimateNextPickDates(schedule, config, leaveStore, channel, limit = 3)
 
     const dateIso = pickDate.toISODate();
 
-    // First person in the simulated queue who is not on leave on this date
+    // First person in the simulated queue who is available on this date
     const pickedIndex = queue.findIndex(
-      userId => !isUserOnLeave(leaveStore, channel, userId, dateIso)
+      userId => !isUserUnavailable(stores, channel, userId, dateIso, config)
     );
-    if (pickedIndex === -1) continue; // Everyone on leave this pick date
+    if (pickedIndex === -1) continue; // No one available this pick date
 
     const pickedUser = queue[pickedIndex];
 
