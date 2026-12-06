@@ -51,7 +51,7 @@ function buildSpeakingOrderSettingsBlocks(existingConfig, preName) {
     checkbox,
     {
       type: 'context',
-      elements: [{ type: 'mrkdwn', text: '_Posts at the pick time on the chosen day, in the same week as a pick. People on leave are left off. Anyone who reacts with :x: is removed._' }],
+      elements: [{ type: 'mrkdwn', text: '_Posts at the pick time on the chosen day, in the same week as a pick. People on leave, not working or opted out are left off. Anyone who reacts with :x: is removed._' }],
     },
     {
       type: 'input',

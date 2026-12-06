@@ -11,6 +11,8 @@ const { readSpeakingOrderFields } = require('../utils/speakingOrderModalBlocks')
 const { readPickReminderFields, validatePickReminder } = require('../utils/pickReminderModalBlocks');
 const { readPickNotes }         = require('../utils/pickNotesModalBlocks');
 const { initialAnchorWeek }     = require('../utils/pickSchedule');
+const { keepOptOuts }           = require('../bot/availabilityHelpers');
+const { readOptOutDays }        = require('../utils/optOutModalBlocks');
 const config                    = require('../../config');
 
 // Builds a minimal modal used to replace the edit view after a danger action completes.
@@ -218,6 +220,10 @@ class RotationCrudHandlers {
       ...speakingOrderFields,
       ...reminderFields,
       pickNotes,
+      // Pickers are rendered against oldMembers; anyone without a picker keeps
+      // their existing opt-outs, and removed members are dropped.
+      // e.g. { U456: ['fri'] }
+      optOutDays: keepOptOuts(readOptOutDays(v, oldMembers, oldCfg?.optOutDays), newMembers),
       startDate: oldCfg?.startDate || new Date().toISOString()
     };
 

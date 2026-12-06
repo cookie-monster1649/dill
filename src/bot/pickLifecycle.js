@@ -12,7 +12,7 @@ const { buildPickBlocks } = require('../utils/slackHelpers');
 const { getIsoDateTz } = require('../utils/dateHelpers');
 const { peekNextUser, handleUserSkip, resetDailySkips } = require('../utils/rotationHelpers');
 const { normalizeRotationName } = require('../utils/rotationHelpers');
-const { isUserOnLeave } = require('./leaveHelpers');
+const { getUnavailableReason } = require('./availabilityHelpers');
 const { hasSpeakingOrder } = require('../utils/speakingOrderHelpers');
 const { recordSpeakingOrderPick, postSpeakingOrder } = require('./speakingOrderLifecycle');
 const { weekInterval, legacyAnchorWeek } = require('../utils/pickSchedule');
@@ -55,33 +55,38 @@ async function startPick(bot, channel, name) {
     return;
   }
 
-  // ── Leave-aware auto-skip ─────────────────────────────────────────────────
-  // If the next user is on leave today (in the rotation's timezone), skip them
+  // ── Availability-aware auto-skip ──────────────────────────────────────────
+  // If the next user is unavailable today (leave, non-working day or opted
+  // out of this rotation, in the rotation's timezone), skip them
   // automatically and move to the next member. Guard against an infinite loop
   // by capping attempts at the number of rotation members.
-  const pickDateIso = DateTime.now().setZone(cfg.tz).toISODate();
+  // The moment, not just the date, so people in other timezones are checked
+  // against their own calendar day
+  const pickMoment  = DateTime.now().setZone(cfg.tz);
+  const pickDateIso = pickMoment.toISODate();
   const maxAutoSkips = (cfg.members || []).length;
   let autoSkipCount = 0;
 
   let turn = peekNextUser(bot.queueStore, channel, name, cfg);
   while (turn && autoSkipCount < maxAutoSkips) {
-    if (!isUserOnLeave(bot.leaveStore, channel, turn.user, pickDateIso)) break;
-    console.log(`[INFO] Auto-skipping <@${turn.user}> for '${name}' – on leave ${pickDateIso}`);
+    const reason = getUnavailableReason(bot, channel, turn.user, pickMoment, cfg);
+    if (!reason) break;
+    console.log(`[INFO] Auto-skipping <@${turn.user}> for '${name}' – ${reason} ${pickDateIso}`);
     handleUserSkip(bot.queueStore, channel, name, turn.user, cfg);
     turn = peekNextUser(bot.queueStore, channel, name, cfg);
     autoSkipCount++;
   }
 
   if (!turn) {
-    // All members are on leave – post a notice rather than picking nobody silently
-    console.warn(`[WARN] All members on leave for '${name}' in ${channel} on ${pickDateIso}`);
+    // No one is available – post a notice rather than picking nobody silently
+    console.warn(`[WARN] No members available for '${name}' in ${channel} on ${pickDateIso}`);
     try {
       await slackApiCall(bot.app.client.chat.postMessage, {
         channel,
-        text: `:palm_tree: Everyone in the *${name}* rotation is on leave today – no pick this round.`,
+        text: `:palm_tree: *${name}*: No one’s available today – no pick this round.`,
       });
     } catch (error) {
-      console.error(`[ERROR] Failed to post all-on-leave notice for '${name}':`, error);
+      console.error(`[ERROR] Failed to post no-one-available notice for '${name}':`, error);
     }
     return;
   }

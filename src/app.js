@@ -14,6 +14,7 @@
 //   /dill restore-backup etc.      →  src/commands/backupCommands.js
 //   Button/modal callbacks         →  src/handlers/actionHandlers.js
 //   Leave calendar UI              →  src/handlers/leaveHandlers.js
+//   Working days UI                →  src/handlers/workingDaysHandlers.js
 //   Pick message preview           →  src/handlers/pickNotesHandlers.js
 //   Daily surveys (send + post)    →  src/bot/surveyLifecycle.js, surveyPosting.js
 //   Survey DM answers              →  src/handlers/surveyDmHandlers.js
@@ -44,6 +45,7 @@ const { openSelectModal, openNewRotationModal, buildNewRotationViewForBot, build
 const { handleHelpCommand, handleStatusCommand, handleResetCommand, handlePickCommand, handleMeCommand } = require('./commands/adminCommands');
 const { handleRestoreBackupCommand, handleDeleteBackupCommand, handleDeleteBackupConfirm, handleKillKillKillCommand } = require('./commands/backupCommands');
 const { openLeaveModal, handleLeaveAddOpen, handleLeaveAddSubmit, handleLeaveRemove } = require('./handlers/leaveHandlers');
+const { handleWorkingDaysOpen, handleWorkingDaysSubmit } = require('./handlers/workingDaysHandlers');
 const { handlePickNotesPreview, handlePreviewButton } = require('./handlers/pickNotesHandlers');
 const { startSurveyScheduler } = require('./bot/surveyLifecycle');
 const { handleSurveyDm }       = require('./handlers/surveyDmHandlers');
@@ -66,6 +68,7 @@ class DillBot {
     this.queueStore    = new NestedStore('rotations.json');
     this.stateStore    = new NestedStore('activestate.json');
     this.leaveStore    = new NestedStore('leave.json');
+    this.availabilityStore = new NestedStore('availability.json');
     this.surveyStore      = new NestedStore('surveys.json');
     this.surveyStateStore = new NestedStore('surveystate.json');
 
@@ -196,6 +199,8 @@ class DillBot {
     });
     this.app.action('leave_remove',   async (payload) => handleLeaveRemove(this, payload));
     this.app.view('dill_leave_add',   async (payload) => handleLeaveAddSubmit(this, payload));
+    this.app.action('working_days_open',  async (payload) => handleWorkingDaysOpen(this, payload));
+    this.app.view('dill_working_days',    async (payload) => handleWorkingDaysSubmit(this, payload));
   }
 
   // ── Slash Command Router ─────────────────────────────────────────────────────
@@ -250,7 +255,7 @@ class DillBot {
     this.persistentStorageService = new PersistentStorageService(
       this.app.client,
       storageChannelId,
-      { configStore: this.configStore, queueStore: this.queueStore, stateStore: this.stateStore, analyticsService: this.analyticsService, leaveStore: this.leaveStore, surveyStore: this.surveyStore, surveyStateStore: this.surveyStateStore },
+      { configStore: this.configStore, queueStore: this.queueStore, stateStore: this.stateStore, analyticsService: this.analyticsService, leaveStore: this.leaveStore, availabilityStore: this.availabilityStore, surveyStore: this.surveyStore, surveyStateStore: this.surveyStateStore },
       config
     );
 
