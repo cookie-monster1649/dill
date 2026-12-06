@@ -50,6 +50,51 @@ function getOptOutDays(cfg, userId) {
   return Array.isArray(days) ? days : [];
 }
 
+/**
+ * Returns every user with working days set in a channel.
+ *
+ * @example
+ * getChannelWorkingDays(store, 'C1') // → { U456: ['mon', 'tue', 'wed', 'thu'] }
+ */
+function getChannelWorkingDays(availabilityStore, channel) {
+  const channelData = availabilityStore?.data?.[channel] || {};
+  const result = {};
+  for (const [userId, entry] of Object.entries(channelData)) {
+    if (Array.isArray(entry?.workingDays)) result[userId] = entry.workingDays;
+  }
+  return result;
+}
+
+// ── Write ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Sets a user's working days and persists. Choosing all seven days clears the
+ * entry, since "works every day" is the default and needs no storage.
+ *
+ * @param {object}   availabilityStore
+ * @param {string}   channel
+ * @param {string}   userId
+ * @param {string[]} days - e.g. ['mon', 'tue', 'wed', 'thu']
+ */
+function setWorkingDays(availabilityStore, channel, userId, days) {
+  // Store in calendar order regardless of the order Slack returned them
+  const ordered = Object.values(WEEKDAY_TO_DAY).filter(d => days.includes(d));
+
+  if (!availabilityStore.data[channel]) availabilityStore.data[channel] = {};
+
+  if (ordered.length === 7) {
+    delete availabilityStore.data[channel][userId];
+  } else {
+    availabilityStore.data[channel][userId] = { workingDays: ordered };
+  }
+
+  if (Object.keys(availabilityStore.data[channel]).length === 0) {
+    delete availabilityStore.data[channel];
+  }
+
+  availabilityStore.save();
+}
+
 // ── Check ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -121,6 +166,8 @@ module.exports = {
   REASON_LABELS,
   getWorkingDays,
   getOptOutDays,
+  getChannelWorkingDays,
+  setWorkingDays,
   getUnavailableReason,
   isUserUnavailable,
   keepOptOuts,

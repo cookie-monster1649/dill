@@ -53,7 +53,7 @@ function buildTabRow(channel, current) {
     type: 'actions',
     elements: [
       tab('Rotations', 'open_rotations_tab', 'rotations'),
-      tab('Leave Calendar', 'open_leave_tab', 'leave'),
+      tab('Leave & Working Days', 'open_leave_tab', 'leave'),
       tab('Surveys', 'open_surveys_tab', 'surveys'),
     ],
   };
