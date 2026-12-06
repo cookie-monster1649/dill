@@ -21,7 +21,7 @@ const { slackApiCall } = require('../utils/slackHelpers');
 const { isSurveyDue, isReminderDue, nowInZone } = require('../utils/surveySchedule');
 const { enqueueSurvey, currentQuestion } = require('../utils/surveyConversation');
 const { buildIntroText, buildQuestionText, buildReminderText } = require('../utils/surveyBlocks');
-const { isUserOnLeave } = require('./leaveHelpers');
+const { isUserUnavailable } = require('./availabilityHelpers');
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -195,7 +195,7 @@ async function surveyTick(bot) {
           const today = now.toISODate();
 
           if (isSurveyDue(survey, now, sent[userId])) {
-            if (isUserOnLeave(bot.leaveStore, channel, userId, today)) continue;
+            if (isUserUnavailable(bot, channel, userId, today)) continue;
             await sendSurveyTo(bot, channel, name, userId, today);
             sentCount++;
           } else if (isReminderDue(survey, now, sent[userId], reminded[userId])) {

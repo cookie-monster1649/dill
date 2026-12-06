@@ -10,6 +10,7 @@ rotations.json
 activestate.json
 analytics.json
 leave.json
+availability.json
 surveys.json
 surveystate.json
 bad-slack-backup.json

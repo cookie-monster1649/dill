@@ -245,7 +245,7 @@ async function handleMeCommand(bot, client, body, channel) {
     schedule      = [...schedule].sort(compareByLastAccepted);
 
     // Estimate for all members so we always find this user's slot regardless of queue position
-    const nextPickDates = estimateNextPickDates(schedule, cfg, bot.leaveStore, channel, members.length);
+    const nextPickDates = estimateNextPickDates(schedule, cfg, bot, channel, members.length);
     const userDate      = nextPickDates.get(userId);
 
     const dateText = userDate

@@ -66,6 +66,7 @@ class DillBot {
     this.queueStore    = new NestedStore('rotations.json');
     this.stateStore    = new NestedStore('activestate.json');
     this.leaveStore    = new NestedStore('leave.json');
+    this.availabilityStore = new NestedStore('availability.json');
     this.surveyStore      = new NestedStore('surveys.json');
     this.surveyStateStore = new NestedStore('surveystate.json');
 
@@ -250,7 +251,7 @@ class DillBot {
     this.persistentStorageService = new PersistentStorageService(
       this.app.client,
       storageChannelId,
-      { configStore: this.configStore, queueStore: this.queueStore, stateStore: this.stateStore, analyticsService: this.analyticsService, leaveStore: this.leaveStore, surveyStore: this.surveyStore, surveyStateStore: this.surveyStateStore },
+      { configStore: this.configStore, queueStore: this.queueStore, stateStore: this.stateStore, analyticsService: this.analyticsService, leaveStore: this.leaveStore, availabilityStore: this.availabilityStore, surveyStore: this.surveyStore, surveyStateStore: this.surveyStateStore },
       config
     );
 
