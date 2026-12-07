@@ -10,7 +10,6 @@ const {
   getRotationSchedule,
   estimateNextPickDates,
 } = require("../utils/rotationHelpers");
-const { getUnavailableReason, REASON_LABELS } = require("./availabilityHelpers");
 const { nextPickTime } = require("../utils/pickSchedule");
 const { DateTime } = require("luxon");
 const { buildTabRow } = require("./surveyModalBuilders");
@@ -313,9 +312,6 @@ function buildQueueBlocks(bot, channel, name, cfg, members) {
     12,
   );
 
-  // Check availability/skip status using today's date in the rotation's timezone
-  const now = DateTime.now().setZone(cfg.tz || "UTC");
-
   // Re-sort for display only — does not affect the stored queue.
   // Primary: next up date ascending (soonest first; members with an estimate rank above those without).
   // Secondary: lastAcceptedDate oldest-first for members with no estimate (same as queue order).
@@ -331,13 +327,14 @@ function buildQueueBlocks(bot, channel, name, cfg, members) {
 
   // Build field pairs: [position + memberText, nextUpText] per entry.
   // Each section block holds up to 5 pairs (Slack caps fields at 10 elements).
-  // Example row: ['1. @Alice _(not working)_', 'Mon 19 May'] or ['4. @Dave', '—']
+  // Example row: ['1. @Alice', 'Mon 19 May'] or ['4. @Dave _(skipped)_', '—']
+  //
+  // No availability labels: the "Next up" date already accounts for leave,
+  // working days, opt-outs and timezones, so a label would only repeat it.
+  // "(skipped)" stays because it's queue state, not availability.
   const fieldPairs = schedule.map((entry, i) => {
     let userText = `${i + 1}. <@${entry.user}>`;
-    const reason = getUnavailableReason(bot, channel, entry.user, now, cfg);
-    if (reason) {
-      userText += ` _(${REASON_LABELS[reason]})_`;
-    } else if (entry.isSkipped) {
+    if (entry.isSkipped) {
       userText += " _(skipped)_";
     }
 
