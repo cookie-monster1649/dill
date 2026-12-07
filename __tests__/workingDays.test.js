@@ -83,6 +83,23 @@ describe('buildWeekGridBlocks', () => {
     jest.setSystemTime(new Date('2026-12-07T00:00:00Z'));
   });
 
+  // Sydney rotation; 7 Dec is daylight saving there (UTC+11), winter in New York (UTC-5)
+  const tzBot = availability => makeBot({
+    configs: { C1: { Sweep: { members: ['U1'], tz: 'Australia/Sydney' } } },
+    availability: { C1: { U1: availability } },
+  });
+  const nameOf = blocks => rowOf(blocks).text.text.split('   ')[0];
+
+  test('shows a UTC offset for someone in another timezone', () => {
+    expect(nameOf(buildWeekGridBlocks(tzBot({ tz: 'America/New_York' }), 'C1'))).toBe('<@U1> (UTC-5)');
+    expect(nameOf(buildWeekGridBlocks(tzBot({ tz: 'Asia/Kolkata' }), 'C1'))).toBe('<@U1> (UTC+5:30)');
+  });
+
+  test('no offset without a timezone, or when it matches the rotation\'s', () => {
+    expect(nameOf(buildWeekGridBlocks(tzBot({ workingDays: ['mon'] }), 'C1'))).toBe('<@U1>');
+    expect(nameOf(buildWeekGridBlocks(tzBot({ tz: 'Australia/Melbourne' }), 'C1'))).toBe('<@U1>');
+  });
+
   test('empty channel shows a hint and still offers Set Working Days', () => {
     const blocks = buildWeekGridBlocks(makeBot(), 'C1');
     expect(JSON.stringify(blocks)).toContain('No one in this channel');

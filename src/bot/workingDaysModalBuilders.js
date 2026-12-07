@@ -4,8 +4,9 @@
 //
 //   buildWeekGridBlocks(bot, channel)
 //     One line per person, one cell per weekday (Mon–Fri) for the current
-//     week, showing whether they're available, on leave or not working. Each
-//     row has a ⋯ menu that opens the working-days form for that person.
+//     week, showing whether they're available, on leave or not working. People
+//     in another timezone get a UTC offset after their name. Each row has a
+//     ⋯ menu that opens the working-days form for that person.
 //
 //   buildWorkingDaysFormView(channel, userId, currentDays, currentTz, timezoneOptions)
 //     The form (callback_id: 'dill_working_days') pushed on top of the tab.
@@ -15,7 +16,7 @@
 // rotation and live in that rotation's settings.
 
 const { DateTime } = require('luxon');
-const { getChannelAvailabilityUsers, getUnavailableReason, WEEKDAY_TO_DAY } = require('./availabilityHelpers');
+const { getChannelAvailabilityUsers, getUnavailableReason, getUserTimezone, WEEKDAY_TO_DAY } = require('./availabilityHelpers');
 
 // Modals cap at 100 blocks; leave room for the tab row, leave log and buttons
 const MAX_GRID_ROWS = 40;
@@ -99,6 +100,27 @@ function buildWeekRow(bot, channel, userId, days) {
 }
 
 /**
+ * A short UTC offset for someone whose timezone differs from the channel's,
+ * so it's obvious their days are judged on their own clock. Compares offsets
+ * rather than zone names, so Melbourne next to a Sydney rotation shows nothing.
+ *
+ * @example
+ * // Kim in New York, Sydney rotation → ' (UTC-5)'
+ * // Someone in Mumbai              → ' (UTC+5:30)'
+ * // No timezone, or same offset    → ''
+ */
+function offsetSuffix(bot, channel, userId, today) {
+  const tz = getUserTimezone(bot.availabilityStore, channel, userId);
+  if (!tz) return '';
+
+  const theirs = DateTime.now().setZone(tz);
+  if (!theirs.isValid || theirs.offset === today.offset) return '';
+
+  // Luxon's 'Z' is the narrowest offset form, e.g. '-5' or '+5:30'
+  return ` (UTC${theirs.toFormat('Z')})`;
+}
+
+/**
  * Returns the blocks for the working-days grid section of the tab.
  *
  * @param {object} bot
@@ -129,7 +151,7 @@ function buildWeekGridBlocks(bot, channel) {
   for (const userId of people.slice(0, MAX_GRID_ROWS)) {
     blocks.push({
       type: 'section',
-      text: { type: 'mrkdwn', text: `<@${userId}>   ${buildWeekRow(bot, channel, userId, days)}` },
+      text: { type: 'mrkdwn', text: `<@${userId}>${offsetSuffix(bot, channel, userId, today)}   ${buildWeekRow(bot, channel, userId, days)}` },
       // An overflow menu is far narrower than a button, which leaves room for
       // the whole week on one line
       accessory: {
