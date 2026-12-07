@@ -44,28 +44,34 @@ afterAll(() => jest.useRealTimers());
 // ── Labels ────────────────────────────────────────────────────────────────────
 
 describe('queue labels', () => {
-  test('no "not working" label for someone whose local day is a weekend right now', async () => {
+  test('no label for someone whose local day is a weekend right now', async () => {
     const bot = makeBot({
       availability: { C1: { U2: { workingDays: ['mon', 'tue', 'wed', 'thu', 'fri'], tz: 'Europe/London' } } },
     });
     const text = await queueText(bot);
-    expect(text).not.toContain('not working');
-    expect(text).not.toContain('on leave');
+    expect(text).not.toMatch(/not working|on leave|opted out/);
   });
 
-  test('no label for opt-outs either', async () => {
+  test('no label when leave only covers the next pick – their date is already later', async () => {
+    const bot = makeBot({ leave: { C1: { U3: [{ startDate: '2026-12-08', endDate: '2026-12-08' }] } } });
+    expect(await queueText(bot)).not.toContain('on leave');
+  });
+
+  test('"not working" for someone who never works on a pick day (no estimate)', async () => {
+    const bot = makeBot({ availability: { C1: { U2: { workingDays: ['mon', 'wed'] } } } });
+    const text = await queueText(bot);
+    expect(text).toContain('<@U2> _(not working)_');
+    expect(text).toMatch(/not working\)_"},\{"type":"mrkdwn","text":"—"/);
+  });
+
+  test('"opted out" for someone opted out of every pick day', async () => {
     const bot = makeBot();
     bot.configStore.data.C1.Sweep.optOutDays = { U1: ['tue'] };
-    expect(await queueText(bot)).not.toContain('opted out');
+    expect(await queueText(bot)).toContain('<@U1> _(opted out)_');
   });
 
-  test('"on leave" when leave covers the next pick', async () => {
-    const bot = makeBot({ leave: { C1: { U3: [{ startDate: '2026-12-08', endDate: '2026-12-08' }] } } });
+  test('"on leave" for someone on leave beyond the estimate window', async () => {
+    const bot = makeBot({ leave: { C1: { U3: [{ startDate: '2026-12-01', endDate: '2027-12-31' }] } } });
     expect(await queueText(bot)).toContain('<@U3> _(on leave)_');
-  });
-
-  test('no "on leave" when leave is today but over by the next pick', async () => {
-    const bot = makeBot({ leave: { C1: { U3: [{ startDate: '2026-12-07', endDate: '2026-12-07' }] } } });
-    expect(await queueText(bot)).not.toContain('on leave');
   });
 });

@@ -10,7 +10,7 @@ const {
   getRotationSchedule,
   estimateNextPickDates,
 } = require("../utils/rotationHelpers");
-const { getUnavailableReason } = require("./availabilityHelpers");
+const { getUnavailableReason, REASON_LABELS } = require("./availabilityHelpers");
 const { nextPickTime } = require("../utils/pickSchedule");
 const { DateTime } = require("luxon");
 const { buildTabRow } = require("./surveyModalBuilders");
@@ -313,9 +313,8 @@ function buildQueueBlocks(bot, channel, name, cfg, members) {
     12,
   );
 
-  // Labels describe the rotation's next pick, not this minute – a queue is
-  // read as "who's up", so "right now" status (e.g. a Sunday in London while
-  // it's Monday in Sydney) only misleads. null when nothing is scheduled.
+  // Fallback moment for labelling people with no estimate (see below).
+  // null when nothing is scheduled.
   const nextPick = nextPickTime(cfg);
 
   // Re-sort for display only — does not affect the stored queue.
@@ -333,16 +332,21 @@ function buildQueueBlocks(bot, channel, name, cfg, members) {
 
   // Build field pairs: [position + memberText, nextUpText] per entry.
   // Each section block holds up to 5 pairs (Slack caps fields at 10 elements).
-  // Example row: ['1. @Alice _(on leave)_', 'Mon 19 May'] or ['4. @Dave', '—']
+  // Example row: ['1. @Alice', 'Mon 19 May'] or ['4. @Dave _(not working)_', '—']
   const fieldPairs = schedule.map((entry, i) => {
     let userText = `${i + 1}. <@${entry.user}>`;
 
-    // Only leave gets a label. Working days and opt-outs are recurring and
-    // already reflected in the "Next up" date, so labelling them adds noise.
-    const onLeaveAtNextPick = nextPick
-      && getUnavailableReason(bot, channel, entry.user, nextPick, cfg) === 'leave';
-    if (onLeaveAtNextPick) {
-      userText += " _(on leave)_";
+    // The label describes the same day as the "Next up" column, so the two
+    // never contradict. The estimate already skips days someone is on leave,
+    // not working or opted out, so anyone with a date is available on it and
+    // gets no label. Only people with no estimate ('—') are labelled, judged
+    // at the rotation's next pick – e.g. someone opted out of every pick day.
+    const hasEstimate = nextPickDates.has(entry.user);
+    const reason = !hasEstimate && nextPick
+      ? getUnavailableReason(bot, channel, entry.user, nextPick, cfg)
+      : null;
+    if (reason) {
+      userText += ` _(${REASON_LABELS[reason]})_`;
     } else if (entry.isSkipped) {
       userText += " _(skipped)_";
     }
