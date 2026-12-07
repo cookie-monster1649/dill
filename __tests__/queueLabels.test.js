@@ -1,5 +1,5 @@
-// Tests for the queue labels on the Rotations tab: only leave is labelled,
-// and it's judged at the rotation's next pick rather than right now.
+// Tests for the Rotations tab queue: availability shows up only in the
+// estimated dates, never as labels next to names.
 
 const { buildRotationsViewBlocks } = require('../src/bot/modalBuilders');
 
@@ -41,37 +41,49 @@ beforeAll(() => {
 });
 afterAll(() => jest.useRealTimers());
 
-// ── Labels ────────────────────────────────────────────────────────────────────
+// ── Helpers ───────────────────────────────────────────────────────────────────
 
-describe('queue labels', () => {
-  test('no label for someone whose local day is a weekend right now', async () => {
+// Pulls '<@U1>' → 'Tue 8 December' rows out of the rendered blocks
+async function queueRows(bot) {
+  const blocks = await buildRotationsViewBlocks(bot, 'C1');
+  const rows = {};
+  for (const b of blocks) {
+    for (let i = 0; b.fields && i < b.fields.length; i += 2) {
+      const match = b.fields[i].text.match(/^\d+\. (.*)$/);
+      if (match) rows[match[1]] = b.fields[i + 1].text;
+    }
+  }
+  return rows;
+}
+
+// ── Queue ─────────────────────────────────────────────────────────────────────
+
+describe('queue', () => {
+  test('never labels availability, whatever the reason', async () => {
     const bot = makeBot({
+      leave: { C1: { U3: [{ startDate: '2026-12-01', endDate: '2027-12-31' }] } },
       availability: { C1: { U2: { workingDays: ['mon', 'tue', 'wed', 'thu', 'fri'], tz: 'Europe/London' } } },
     });
-    const text = await queueText(bot);
-    expect(text).not.toMatch(/not working|on leave|opted out/);
-  });
-
-  test('no label when leave only covers the next pick – their date is already later', async () => {
-    const bot = makeBot({ leave: { C1: { U3: [{ startDate: '2026-12-08', endDate: '2026-12-08' }] } } });
-    expect(await queueText(bot)).not.toContain('on leave');
-  });
-
-  test('"not working" for someone who never works on a pick day (no estimate)', async () => {
-    const bot = makeBot({ availability: { C1: { U2: { workingDays: ['mon', 'wed'] } } } });
-    const text = await queueText(bot);
-    expect(text).toContain('<@U2> _(not working)_');
-    expect(text).toMatch(/not working\)_"},\{"type":"mrkdwn","text":"—"/);
-  });
-
-  test('"opted out" for someone opted out of every pick day', async () => {
-    const bot = makeBot();
     bot.configStore.data.C1.Sweep.optOutDays = { U1: ['tue'] };
-    expect(await queueText(bot)).toContain('<@U1> _(opted out)_');
+    expect(await queueText(bot)).not.toMatch(/not working|on leave|opted out/);
   });
 
-  test('"on leave" for someone on leave beyond the estimate window', async () => {
-    const bot = makeBot({ leave: { C1: { U3: [{ startDate: '2026-12-01', endDate: '2027-12-31' }] } } });
-    expect(await queueText(bot)).toContain('<@U3> _(on leave)_');
+  test('leave moves the estimated date instead of adding a label', async () => {
+    const bot = makeBot({ leave: { C1: { U1: [{ startDate: '2026-12-08', endDate: '2026-12-08' }] } } });
+    const rows = await queueRows(bot);
+    expect(rows['<@U2>']).toBe('Tue 8 December');
+    expect(rows['<@U1>']).not.toBe('Tue 8 December');
+  });
+
+  test('someone who can never be picked shows no date and no label', async () => {
+    const bot = makeBot({ availability: { C1: { U2: { workingDays: ['mon', 'wed'] } } } });
+    const rows = await queueRows(bot);
+    expect(rows['<@U2>']).toBe('—');
+  });
+
+  test('"(skipped)" is still shown – it is queue state, not availability', async () => {
+    const bot = makeBot();
+    bot.queueStore.data.C1.Sweep[0].isSkipped = true;
+    expect(await queueText(bot)).toContain('<@U1> _(skipped)_');
   });
 });
